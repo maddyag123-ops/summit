@@ -1,0 +1,672 @@
+// ─── Live climb session ───
+// Full-screen in-session tracker: climb / rest clocks, quick per-climb logging,
+// end-of-session summary with comparison to the last session of the same type.
+//
+// All times are stored as epoch-ms timestamps, so clocks stay correct through
+// screen lock, app switching and page reloads. The in-progress session is kept
+// in localStorage until it is saved or discarded.
+import { useState, useEffect, useMemo, useRef } from "react";
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
+import { X, Play, Square, RotateCcw, Check, ChevronDown, ChevronUp, Zap, Flame, Timer } from "lucide-react";
+
+const STORAGE_KEY = "summit_live_session_v1";
+
+export const LIVE_SESSION_TYPES = [
+  { type: "Bouldering — Power", short: "Boulder · Power", emoji: "🪨" },
+  { type: "Bouldering — Power Endurance", short: "Boulder · Power Endurance", emoji: "🔥" },
+  { type: "Sport Climbing — Rope", short: "Rope", emoji: "🧗" },
+  { type: "Sport Climbing — Circuit", short: "Circuit", emoji: "🔁" },
+];
+
+const SET_LABELS = ["Limit", "Volume", "4x4", "Up-down-ups", "Circuit", "30/30", "Projecting", "Warm-up"];
+
+// ── storage ──
+export function readActiveLiveSession() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    return s && s.v === 1 ? s : null;
+  } catch { return null; }
+}
+function writeActive(s) {
+  try { if (s) localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); else localStorage.removeItem(STORAGE_KEY); } catch { /* storage unavailable: session still works in memory */ }
+}
+
+// ── formatting ──
+export const fmtClock = (sec) => {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+};
+const buzz = (ms = 25) => { try { navigator.vibrate?.(ms); } catch { /* not supported */ } };
+
+// ── stats ──
+export function summarizeLiveSession(s, grades) {
+  const end = s.endedAt || Date.now();
+  const climbs = s.climbs || [];
+  const rests = s.rests || [];
+  const totalSec = (end - s.startedAt) / 1000;
+  const climbSec = climbs.reduce((a, c) => a + (c.end - c.start) / 1000, 0);
+  const restSec = rests.reduce((a, r) => a + (r.end - r.start) / 1000, 0);
+  const sends = climbs.filter(c => c.sent).length;
+  const rpes = climbs.map(c => Number(c.rpe)).filter(v => v > 0);
+  const moves = climbs.map(c => Number(c.moves)).filter(v => v > 0);
+  const isBoulder = (s.sessionType || "").includes("Bouldering");
+  const list = grades ? (isBoulder ? grades.boulder : grades.sport) : [];
+  let hardestIdx = -1;
+  climbs.forEach(c => { if (c.sent) { const i = list.indexOf(c.grade); if (i > hardestIdx) hardestIdx = i; } });
+  return {
+    totalSec, climbSec, restSec,
+    totalMin: Math.max(1, Math.round(totalSec / 60)),
+    climbs: climbs.length, sends,
+    sendRate: climbs.length ? Math.round((sends / climbs.length) * 100) : 0,
+    avgRestSec: rests.length ? restSec / rests.length : 0,
+    avgClimbSec: climbs.length ? climbSec / climbs.length : 0,
+    avgRpe: rpes.length ? Math.round((rpes.reduce((a, b) => a + b, 0) / rpes.length) * 10) / 10 : null,
+    totalMoves: moves.length ? moves.reduce((a, b) => a + b, 0) : null,
+    hardestSend: hardestIdx >= 0 ? list[hardestIdx] : null,
+    hardestIdx,
+  };
+}
+
+// Flatten every saved live session out of climbData, oldest first.
+export function allLiveSessions(climbData) {
+  const out = [];
+  Object.entries(climbData || {}).forEach(([date, dc]) => {
+    (dc?.liveSessions || []).forEach(ls => out.push({ ...ls, date: ls.date || date }));
+  });
+  return out.sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+}
+
+// ── small UI pieces ──
+function Ring({ progress, color, children, size = 248 }) {
+  const r = size / 2 - 12, c = 2 * Math.PI * r;
+  return (
+    <div className="relative" style={{ width: size, height: size }}>
+      <svg width={size} height={size} className="-rotate-90">
+        <circle cx={size / 2} cy={size / 2} r={r} stroke="rgba(148,163,184,0.12)" strokeWidth="12" fill="none" />
+        <circle cx={size / 2} cy={size / 2} r={r} stroke={color} strokeWidth="12" fill="none" strokeLinecap="round"
+          strokeDasharray={c} strokeDashoffset={c * (1 - (progress % 1))} style={{ transition: "stroke-dashoffset 0.25s linear" }} />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center">{children}</div>
+    </div>
+  );
+}
+
+function Burst({ show }) {
+  if (!show) return null;
+  const bits = ["🎉", "✨", "💥", "🔥", "⭐", "🙌", "✨", "🎉", "💪", "⭐", "✨", "🔥"];
+  return (
+    <div className="pointer-events-none fixed inset-0 z-[80] flex items-center justify-center">
+      {bits.map((b, i) => {
+        const angle = (i / bits.length) * 2 * Math.PI;
+        return <span key={i} className="summit-burst absolute text-3xl"
+          style={{ "--dx": `${Math.cos(angle) * 160}px`, "--dy": `${Math.sin(angle) * 160}px`, animationDelay: `${(i % 3) * 40}ms` }}>{b}</span>;
+      })}
+      <div className="summit-sent-badge absolute text-5xl font-black tracking-tight text-emerald-300 drop-shadow-lg">SENT!</div>
+    </div>
+  );
+}
+
+function Chip({ active, onClick, children, className = "" }) {
+  return (
+    <button type="button" onClick={onClick}
+      className={`shrink-0 px-3.5 py-2 rounded-full text-sm font-semibold border transition-all active:scale-95 ${active ? "bg-sky-400 text-slate-950 border-sky-300 shadow-lg shadow-sky-500/30" : "bg-slate-800/70 text-slate-300 border-slate-700"} ${className}`}>
+      {children}
+    </button>
+  );
+}
+
+// ── main screen ──
+export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history, todayStr }) {
+  const [s, setS] = useState(() => readActiveLiveSession());
+  const [now, setNow] = useState(Date.now());
+  const [burst, setBurst] = useState(false);
+  const [showSetPicker, setShowSetPicker] = useState(false);
+  const [customSet, setCustomSet] = useState("");
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const wakeLock = useRef(null);
+  // Ring scales with screen height so the big buttons and climb list always fit.
+  const [vh, setVh] = useState(() => window.innerHeight);
+  useEffect(() => { const f = () => setVh(window.innerHeight); window.addEventListener("resize", f); return () => window.removeEventListener("resize", f); }, []);
+  const ringSize = Math.round(Math.max(150, Math.min(248, vh * 0.27)));
+  const bigNum = ringSize < 200 ? "text-5xl" : "text-6xl";
+  const compact = vh < 700;
+
+  // persist every change
+  useEffect(() => { writeActive(s); }, [s]);
+
+  // clock tick
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 250); return () => clearInterval(t); }, []);
+
+  // keep the screen awake while a session is running
+  useEffect(() => {
+    const active = s && s.phase !== "summary";
+    const request = async () => {
+      try { if (active && "wakeLock" in navigator && document.visibilityState === "visible") wakeLock.current = await navigator.wakeLock.request("screen"); } catch { /* denied or unsupported */ }
+    };
+    request();
+    const onVis = () => { if (document.visibilityState === "visible") request(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { document.removeEventListener("visibilitychange", onVis); try { wakeLock.current?.release(); } catch { /* already released */ } wakeLock.current = null; };
+  }, [s?.phase, !!s]);
+
+  const isBoulder = (s?.sessionType || "").includes("Bouldering");
+  const gradeList = isBoulder ? grades.boulder : grades.sport;
+
+  const start = (sessionType, setLabel) => {
+    buzz(40);
+    const lg = lastGrade(sessionType.includes("Bouldering") ? "boulder" : "sport");
+    setS({
+      v: 1, id: `ls_${Date.now()}`, date: todayStr(), startedAt: Date.now(), endedAt: null,
+      sessionType, setLabel: setLabel || "", phase: "ready",
+      climbStart: null, climbEnd: null, lastRestStart: null,
+      climbs: [], rests: [],
+      draft: { grade: lg || "", rpe: "", moves: "" },
+      sessionRPE: "",
+    });
+  };
+
+  const startClimb = () => {
+    buzz(40);
+    const t = Date.now();
+    setS(p => ({
+      ...p, phase: "climbing", climbStart: t,
+      rests: p.lastRestStart ? [...p.rests, { start: p.lastRestStart, end: t }] : p.rests,
+      lastRestStart: null,
+    }));
+  };
+
+  const doneClimb = () => {
+    buzz(25);
+    const t = Date.now();
+    setS(p => ({ ...p, phase: "logging", climbEnd: t, lastRestStart: t, draft: { ...p.draft, rpe: "", moves: p.draft.moves } }));
+  };
+
+  const commitClimb = (sent) => {
+    buzz(sent ? [30, 40, 60] : 25);
+    if (sent) { setBurst(true); setTimeout(() => setBurst(false), 1100); }
+    setS(p => ({
+      ...p, phase: "ready",
+      climbs: [...p.climbs, {
+        start: p.climbStart, end: p.climbEnd, grade: p.draft.grade, sent,
+        rpe: p.draft.rpe, moves: p.draft.moves, setLabel: p.setLabel || "",
+      }],
+      climbStart: null, climbEnd: null,
+    }));
+  };
+
+  const undoLast = () => {
+    buzz(15);
+    setS(p => {
+      if (!p.climbs.length) return p;
+      const last = p.climbs[p.climbs.length - 1];
+      const restBefore = p.rests.length && p.rests[p.rests.length - 1].end === last.start ? p.rests[p.rests.length - 1] : null;
+      return {
+        ...p, phase: "ready",
+        climbs: p.climbs.slice(0, -1),
+        rests: restBefore ? p.rests.slice(0, -1) : p.rests,
+        lastRestStart: restBefore ? restBefore.start : null,
+        draft: { ...p.draft, grade: last.grade },
+      };
+    });
+  };
+
+  const setDraft = (f, v) => setS(p => ({ ...p, draft: { ...p.draft, [f]: v } }));
+  const setLabel = (label) => { setS(p => ({ ...p, setLabel: label })); setShowSetPicker(false); setCustomSet(""); };
+
+  const endSession = () => {
+    buzz(50);
+    setConfirmEnd(false);
+    setS(p => {
+      const t = Date.now();
+      // A climb still in progress counts as finished now, logged as not sent.
+      let climbs = p.climbs;
+      if (p.phase === "climbing") climbs = [...climbs, { start: p.climbStart, end: t, grade: p.draft.grade, sent: false, rpe: "", moves: "", setLabel: p.setLabel || "" }];
+      if (p.phase === "logging") climbs = [...climbs, { start: p.climbStart, end: p.climbEnd, grade: p.draft.grade, sent: false, rpe: p.draft.rpe, moves: p.draft.moves, setLabel: p.setLabel || "" }];
+      const ended = { ...p, climbs, endedAt: t, phase: "summary", lastRestStart: null };
+      const sum = summarizeLiveSession(ended, grades);
+      return { ...ended, sessionRPE: sum.avgRpe ? String(Math.round(sum.avgRpe)) : "" };
+    });
+  };
+
+  const discard = () => { writeActive(null); setS(null); setConfirmDiscard(false); onClose(); };
+
+  const save = () => {
+    const sum = summarizeLiveSession(s, grades);
+    onSave(s, sum);
+    writeActive(null);
+    setS(null);
+    onClose();
+  };
+
+  // ── derived live numbers ──
+  const sum = s ? summarizeLiveSession(s, grades) : null;
+  const sessionSec = s ? ((s.endedAt || now) - s.startedAt) / 1000 : 0;
+  const climbSec = s?.phase === "climbing" ? (now - s.climbStart) / 1000 : 0;
+  const restSec = s?.lastRestStart ? (now - s.lastRestStart) / 1000 : 0;
+  let sendStreak = 0;
+  if (s) for (let i = s.climbs.length - 1; i >= 0 && s.climbs[i].sent; i--) sendStreak++;
+
+  const lastSameType = useMemo(() => {
+    if (!s) return null;
+    const same = (history || []).filter(h => h.sessionType === s.sessionType && h.id !== s.id);
+    return same.length ? same[same.length - 1] : null;
+  }, [history, s?.sessionType, s?.id]);
+
+  // ── setup screen ──
+  if (!s) return <SetupScreen onStart={start} onClose={onClose} />;
+
+  // ── summary screen ──
+  if (s.phase === "summary") {
+    return (
+      <SummaryScreen s={s} sum={sum} last={lastSameType} grades={grades}
+        setRPE={v => setS(p => ({ ...p, sessionRPE: v }))}
+        onSave={save} onResume={() => setS(p => ({ ...p, phase: "ready", endedAt: null, lastRestStart: p.climbs.length ? Date.now() : null }))}
+        confirmDiscard={confirmDiscard} setConfirmDiscard={setConfirmDiscard} onDiscard={discard} />
+    );
+  }
+
+  const phaseBg = s.phase === "climbing"
+    ? "from-emerald-950 via-slate-950 to-slate-950"
+    : "from-indigo-950 via-slate-950 to-slate-950";
+
+  return (
+    <div className={`fixed inset-0 z-[70] bg-gradient-to-b ${phaseBg} text-white flex flex-col select-none transition-colors duration-500`} style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
+      <Burst show={burst} />
+
+      {/* header */}
+      <div className="flex items-center justify-between px-4 pt-3">
+        <button onClick={onClose} className="p-2 -ml-2 text-slate-400 active:scale-95" aria-label="Minimise"><ChevronDown size={24} /></button>
+        <div className="text-center">
+          <div className="text-[10px] uppercase tracking-[0.2em] text-slate-500">Session</div>
+          <div className="font-mono text-xl font-bold tabular-nums">{fmtClock(sessionSec)}</div>
+        </div>
+        <button onClick={() => setConfirmEnd(true)} className="px-3 py-1.5 rounded-full bg-red-500/15 border border-red-500/30 text-red-300 text-xs font-bold active:scale-95">End</button>
+      </div>
+
+      {/* type + set label */}
+      <div className="flex items-center justify-center gap-2 mt-2 px-4">
+        <span className="text-xs text-slate-400">{LIVE_SESSION_TYPES.find(t => t.type === s.sessionType)?.short || s.sessionType}</span>
+        <span className="text-slate-700">·</span>
+        <button onClick={() => setShowSetPicker(v => !v)} className="text-xs font-semibold text-sky-300 flex items-center gap-1 active:scale-95">
+          {s.setLabel ? `Set: ${s.setLabel}` : "+ Add set type"} {showSetPicker ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        </button>
+      </div>
+      {showSetPicker && (
+        <div className="px-4 mt-2">
+          <div className="flex gap-2 overflow-x-auto pb-2 no-scrollbar">
+            <Chip active={!s.setLabel} onClick={() => setLabel("")}>None</Chip>
+            {SET_LABELS.map(l => <Chip key={l} active={s.setLabel === l} onClick={() => setLabel(l)}>{l}</Chip>)}
+          </div>
+          <div className="flex gap-2 mt-1">
+            <input value={customSet} onChange={e => setCustomSet(e.target.value.slice(0, 24))} placeholder="Custom, e.g. 5x5 linkups"
+              className="flex-1 bg-slate-900/80 border border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-sky-500" />
+            <button disabled={!customSet.trim()} onClick={() => setLabel(customSet.trim())} className="px-4 rounded-xl bg-sky-500 text-slate-950 text-sm font-bold disabled:opacity-30">Set</button>
+          </div>
+        </div>
+      )}
+
+      {/* live stats strip (hidden while logging on short screens, to keep Sent/Fell big) */}
+      {!(compact && s.phase === "logging") && <div className="grid grid-cols-4 gap-2 px-4 mt-3">
+        {[
+          { l: "Climbs", v: s.climbs.length },
+          { l: "Sends", v: sum.sends },
+          { l: "Send %", v: s.climbs.length ? `${sum.sendRate}` : "–" },
+          { l: "Avg rest", v: sum.avgRestSec ? fmtClock(sum.avgRestSec) : "–" },
+        ].map(x => (
+          <div key={x.l} className="rounded-2xl bg-slate-900/60 border border-slate-800 py-2 text-center">
+            <div className="font-mono text-lg font-bold tabular-nums">{x.v}</div>
+            <div className="text-[9px] uppercase tracking-wider text-slate-500">{x.l}</div>
+          </div>
+        ))}
+      </div>}
+
+      {/* centre: scrolls rather than overlapping if a screen is very short */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 flex flex-col">
+      <div className="my-auto flex flex-col items-center py-2 w-full">
+        {s.phase === "climbing" && (
+          <>
+            <Ring size={ringSize} progress={climbSec / 60} color="#34d399">
+              <div className="text-xs uppercase tracking-[0.3em] text-emerald-300/80 mb-1">Climbing</div>
+              <div className={`font-mono ${bigNum} font-black tabular-nums`}>{fmtClock(climbSec)}</div>
+              {s.draft.grade && <div className="mt-2 px-3 py-1 rounded-full bg-emerald-400/15 text-emerald-200 text-sm font-bold">{s.draft.grade}</div>}
+            </Ring>
+            <button onClick={doneClimb} className="mt-6 w-full max-w-sm py-5 rounded-3xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 text-2xl font-black shadow-2xl shadow-orange-500/30 active:scale-[0.97] transition-transform flex items-center justify-center gap-3">
+              <Square size={26} fill="currentColor" /> Done
+            </button>
+          </>
+        )}
+
+        {s.phase === "ready" && (
+          <>
+            <Ring size={ringSize} progress={s.lastRestStart ? restSec / 180 : 0} color="#818cf8">
+              {s.lastRestStart ? <>
+                <div className="text-xs uppercase tracking-[0.3em] text-indigo-300/80 mb-1">Resting</div>
+                <div className={`font-mono ${bigNum} font-black tabular-nums`}>{fmtClock(restSec)}</div>
+                {sendStreak >= 2 && <div className="mt-2 text-sm font-bold text-orange-300 flex items-center gap-1"><Flame size={16} /> {sendStreak} sends in a row</div>}
+              </> : <>
+                <div className="text-3xl mb-1">{LIVE_SESSION_TYPES.find(t => t.type === s.sessionType)?.emoji || "🧗"}</div>
+                <div className="text-lg font-bold">Ready when you are</div>
+                <div className="text-xs text-slate-400 mt-1">Rest clock starts after each climb</div>
+              </>}
+            </Ring>
+            <GradePicker list={gradeList} value={s.draft.grade} onChange={g => setDraft("grade", g)} />
+            <button onClick={startClimb} className="mt-4 w-full max-w-sm py-5 rounded-3xl bg-gradient-to-r from-emerald-400 to-teal-400 text-slate-950 text-2xl font-black shadow-2xl shadow-emerald-500/30 active:scale-[0.97] transition-transform flex items-center justify-center gap-3">
+              <Play size={26} fill="currentColor" /> Start climb
+            </button>
+          </>
+        )}
+
+        {s.phase === "logging" && (
+          <div className="w-full max-w-sm">
+            <div className="text-center mb-4">
+              <div className="text-xs uppercase tracking-[0.3em] text-slate-500">That climb · {fmtClock((s.climbEnd - s.climbStart) / 1000)}</div>
+              <div className="text-sm text-indigo-300 mt-1 flex items-center justify-center gap-1"><Timer size={14} /> Resting {fmtClock(restSec)}</div>
+            </div>
+            <GradePicker list={gradeList} value={s.draft.grade} onChange={g => setDraft("grade", g)} />
+            <div className="mt-4">
+              <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1.5 text-center">RPE (optional)</div>
+              <div className="grid grid-cols-10 gap-1">
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => (
+                  <button key={n} onClick={() => { buzz(10); setDraft("rpe", s.draft.rpe === String(n) ? "" : String(n)); }}
+                    className={`py-2.5 rounded-lg text-sm font-bold active:scale-95 ${s.draft.rpe === String(n) ? (n >= 8 ? "bg-red-400 text-slate-950" : n >= 5 ? "bg-amber-300 text-slate-950" : "bg-emerald-300 text-slate-950") : "bg-slate-800/80 text-slate-400"}`}>{n}</button>
+                ))}
+              </div>
+            </div>
+            <div className="mt-4 flex items-center justify-center gap-3">
+              <span className="text-[10px] uppercase tracking-wider text-slate-500">Moves (optional)</span>
+              <button onClick={() => setDraft("moves", String(Math.max(0, (Number(s.draft.moves) || 0) - 1)) || "")} className="w-10 h-10 rounded-full bg-slate-800 text-xl font-bold active:scale-95">−</button>
+              <input value={s.draft.moves} inputMode="numeric" onChange={e => setDraft("moves", e.target.value.replace(/\D/g, "").slice(0, 3))} placeholder="–"
+                className="w-14 text-center bg-transparent font-mono text-2xl font-bold focus:outline-none" />
+              <button onClick={() => setDraft("moves", String((Number(s.draft.moves) || 0) + 1))} className="w-10 h-10 rounded-full bg-slate-800 text-xl font-bold active:scale-95">+</button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 mt-6">
+              <button onClick={() => commitClimb(false)} className="py-6 rounded-3xl bg-slate-800 border border-slate-700 text-xl font-black active:scale-[0.97]">Fell 🫠</button>
+              <button onClick={() => commitClimb(true)} className="py-6 rounded-3xl bg-gradient-to-r from-emerald-400 to-lime-300 text-slate-950 text-xl font-black shadow-xl shadow-emerald-500/30 active:scale-[0.97] flex items-center justify-center gap-2"><Check size={24} strokeWidth={3} /> Sent</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      </div>
+
+      {/* climb ticker */}
+      {!(compact && s.phase === "logging") && <div className="px-4 pb-4">
+        <div className="flex items-center justify-between mb-1.5">
+          <div className="text-[10px] uppercase tracking-wider text-slate-500">This session</div>
+          {s.climbs.length > 0 && s.phase === "ready" && <button onClick={undoLast} className="text-[11px] text-slate-400 flex items-center gap-1 active:scale-95"><RotateCcw size={12} /> Undo last</button>}
+        </div>
+        <div className="flex gap-1.5 overflow-x-auto no-scrollbar min-h-[32px]">
+          {s.climbs.length === 0 && <span className="text-xs text-slate-600">Your climbs will stack up here</span>}
+          {s.climbs.map((c, i) => (
+            <span key={i} className={`shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold font-mono ${c.sent ? "bg-emerald-400/20 text-emerald-200 border border-emerald-400/30" : "bg-slate-800 text-slate-400 border border-slate-700"}`}>
+              {c.grade || "?"}{c.sent ? " ✓" : ""}
+            </span>
+          ))}
+        </div>
+      </div>}
+
+      {confirmEnd && (
+        <div className="fixed inset-0 z-[90] bg-slate-950/80 backdrop-blur flex items-end sm:items-center justify-center p-4" onClick={() => setConfirmEnd(false)}>
+          <div className="w-full max-w-sm rounded-3xl bg-slate-900 border border-slate-700 p-5" onClick={e => e.stopPropagation()}>
+            <div className="text-lg font-bold mb-1">Wrap up the session?</div>
+            <div className="text-sm text-slate-400 mb-4">{s.climbs.length} climbs in {fmtClock(sessionSec)}. You'll see your summary and rate the session next.</div>
+            <div className="grid grid-cols-2 gap-2">
+              <button onClick={() => setConfirmEnd(false)} className="py-3 rounded-2xl bg-slate-800 font-semibold">Keep going</button>
+              <button onClick={endSession} className="py-3 rounded-2xl bg-sky-400 text-slate-950 font-bold">End session</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GradePicker({ list, value, onChange }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const el = ref.current?.querySelector('[data-active="true"]');
+    if (el) el.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+  }, [value]);
+  return (
+    <div className="w-full max-w-sm mt-4">
+      <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1 text-center">Grade</div>
+      <div ref={ref} className="flex gap-2 overflow-x-auto no-scrollbar px-1 py-1">
+        {list.map(g => (
+          <button key={g} data-active={value === g} onClick={() => { buzz(10); onChange(g); }}
+            className={`shrink-0 min-w-[52px] px-3 py-2.5 rounded-xl font-mono text-sm font-bold transition-all active:scale-95 ${value === g ? "bg-sky-400 text-slate-950 scale-110 shadow-lg shadow-sky-500/40" : "bg-slate-800/80 text-slate-400"}`}>{g}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SetupScreen({ onStart, onClose }) {
+  const [type, setType] = useState(LIVE_SESSION_TYPES[0].type);
+  const [label, setLabel] = useState("");
+  const [custom, setCustom] = useState("");
+  return (
+    <div className="fixed inset-0 z-[70] bg-gradient-to-b from-sky-950 via-slate-950 to-slate-950 text-white flex flex-col overflow-y-auto" style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
+      <div className="flex items-center justify-between px-4 pt-3">
+        <button onClick={onClose} className="p-2 -ml-2 text-slate-400 active:scale-95" aria-label="Close"><X size={24} /></button>
+        <div className="text-xs uppercase tracking-[0.25em] text-slate-500">Live session</div>
+        <div className="w-8" />
+      </div>
+      <div className="px-5 mt-6">
+        <div className="text-3xl font-black leading-tight">What are we<br />climbing today?</div>
+        <div className="grid grid-cols-2 gap-3 mt-6">
+          {LIVE_SESSION_TYPES.map(t => (
+            <button key={t.type} onClick={() => { buzz(10); setType(t.type); }}
+              className={`rounded-3xl p-4 text-left border transition-all active:scale-[0.97] ${type === t.type ? "bg-sky-400/15 border-sky-400 shadow-lg shadow-sky-500/20" : "bg-slate-900/70 border-slate-800"}`}>
+              <div className="text-3xl">{t.emoji}</div>
+              <div className="mt-2 text-sm font-bold">{t.short}</div>
+            </button>
+          ))}
+        </div>
+        <div className="mt-6 text-[10px] uppercase tracking-wider text-slate-500 mb-2">Set type (optional, change any time)</div>
+        <div className="flex flex-wrap gap-2">
+          {SET_LABELS.map(l => <Chip key={l} active={label === l} onClick={() => setLabel(label === l ? "" : l)}>{l}</Chip>)}
+        </div>
+        <input value={custom} onChange={e => { setCustom(e.target.value.slice(0, 24)); setLabel(e.target.value.trim()); }} placeholder="Or type your own (e.g. 5x5 linkups)"
+          className="w-full mt-3 bg-slate-900/80 border border-slate-700 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-sky-500" />
+      </div>
+      <div className="mt-auto px-5 pb-6 pt-8">
+        <button onClick={() => onStart(type, label)} className="w-full py-6 rounded-3xl bg-gradient-to-r from-sky-400 to-emerald-400 text-slate-950 text-2xl font-black shadow-2xl shadow-sky-500/30 active:scale-[0.97] flex items-center justify-center gap-3">
+          <Zap size={26} fill="currentColor" /> Let's go
+        </button>
+        <div className="text-center text-[11px] text-slate-500 mt-3">The screen stays on while the session runs. Timers keep counting if you lock your phone.</div>
+      </div>
+    </div>
+  );
+}
+
+function Delta({ cur, prev, fmt = v => v, betterUp = true, unit = "" }) {
+  if (prev === null || prev === undefined || cur === null || cur === undefined) return null;
+  const d = cur - prev;
+  if (Math.abs(d) < 0.001) return <span className="text-[11px] text-slate-500">same as last</span>;
+  const good = betterUp ? d > 0 : d < 0;
+  return <span className={`text-[11px] font-semibold ${good ? "text-emerald-400" : "text-amber-400"}`}>{d > 0 ? "▲" : "▼"} {fmt(Math.abs(d))}{unit} vs last</span>;
+}
+
+function SummaryScreen({ s, sum, last, grades, setRPE, onSave, onResume, confirmDiscard, setConfirmDiscard, onDiscard }) {
+  const rpe = Number(s.sessionRPE) || 0;
+  const load = rpe ? sum.totalMin * rpe : null;
+  const lastSum = last?.summary || null;
+  const list = s.sessionType.includes("Bouldering") ? grades.boulder : grades.sport;
+  const lastHardestIdx = lastSum?.hardestSend ? list.indexOf(lastSum.hardestSend) : -1;
+
+  const highlights = [];
+  if (!last) highlights.push("First session of this type. Next time you'll see how it compares.");
+  else {
+    if (sum.hardestIdx > lastHardestIdx && sum.hardestSend) highlights.push(`Hardest send went up: ${sum.hardestSend}${lastSum?.hardestSend ? ` (was ${lastSum.hardestSend})` : ""}.`);
+    if (sum.climbs > (lastSum?.climbs || 0)) highlights.push(`${sum.climbs - (lastSum?.climbs || 0)} more climbs than last time.`);
+    if (sum.sendRate > (lastSum?.sendRate || 0)) highlights.push(`Send rate up to ${sum.sendRate}%.`);
+    if (lastSum?.avgRestSec && sum.avgRestSec && Math.abs(sum.avgRestSec - lastSum.avgRestSec) >= 30) highlights.push(`Rests averaged ${fmtClock(sum.avgRestSec)}, ${sum.avgRestSec > lastSum.avgRestSec ? "longer" : "shorter"} than last time (${fmtClock(lastSum.avgRestSec)}).`);
+  }
+
+  const rows = [
+    { l: "Total time", v: fmtClock(sum.totalSec), cur: sum.totalSec / 60, prev: lastSum ? lastSum.totalSec / 60 : null, fmt: v => `${Math.round(v)}`, unit: " min" },
+    { l: "Time climbing", v: fmtClock(sum.climbSec), cur: sum.climbSec / 60, prev: lastSum ? lastSum.climbSec / 60 : null, fmt: v => `${Math.round(v)}`, unit: " min" },
+    { l: "Climbs", v: sum.climbs, cur: sum.climbs, prev: lastSum?.climbs },
+    { l: "Sends", v: `${sum.sends} (${sum.sendRate}%)`, cur: sum.sendRate, prev: lastSum?.sendRate, unit: "%" },
+    { l: "Avg rest", v: sum.avgRestSec ? fmtClock(sum.avgRestSec) : "–", cur: sum.avgRestSec || null, prev: lastSum?.avgRestSec || null, fmt: v => fmtClock(v), betterUp: null },
+    { l: "Hardest send", v: sum.hardestSend || "–" },
+    ...(sum.totalMoves ? [{ l: "Total moves", v: sum.totalMoves, cur: sum.totalMoves, prev: lastSum?.totalMoves }] : []),
+    ...(sum.avgRpe ? [{ l: "Avg climb RPE", v: sum.avgRpe }] : []),
+  ];
+
+  return (
+    <div className="fixed inset-0 z-[70] bg-gradient-to-b from-violet-950 via-slate-950 to-slate-950 text-white overflow-y-auto" style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
+      <div className="max-w-md mx-auto px-5 pb-10">
+        <div className="pt-6 text-center">
+          <div className="text-5xl">🏁</div>
+          <div className="text-3xl font-black mt-2">Session done!</div>
+          <div className="text-sm text-slate-400 mt-1">{LIVE_SESSION_TYPES.find(t => t.type === s.sessionType)?.short}{s.setLabel ? ` · ${s.setLabel}` : ""}</div>
+        </div>
+
+        {highlights.length > 0 && (
+          <div className="mt-5 rounded-3xl bg-gradient-to-br from-emerald-500/15 to-sky-500/10 border border-emerald-400/20 p-4 space-y-1.5">
+            {highlights.map((h, i) => <div key={i} className="text-sm text-emerald-100 flex gap-2"><span>✨</span><span>{h}</span></div>)}
+          </div>
+        )}
+
+        <div className="mt-4 rounded-3xl bg-slate-900/70 border border-slate-800 divide-y divide-slate-800">
+          {rows.map(r => (
+            <div key={r.l} className="flex items-center justify-between px-4 py-3">
+              <span className="text-sm text-slate-400">{r.l}</span>
+              <span className="text-right">
+                <span className="font-mono font-bold">{r.v}</span>
+                {r.prev !== undefined && r.betterUp !== null && <div><Delta cur={r.cur} prev={r.prev} fmt={r.fmt} unit={r.unit} /></div>}
+                {r.betterUp === null && r.prev ? <div className="text-[11px] text-slate-500">last: {fmtClock(r.prev)}</div> : null}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-4 rounded-3xl bg-slate-900/70 border border-slate-800 p-4">
+          <div className="font-bold">How hard was the whole session?</div>
+          <div className="text-xs text-slate-400 mt-0.5 mb-3">
+            {sum.avgRpe ? `Prefilled from your climbs (avg ${sum.avgRpe}). ` : ""}Rate the session as a whole. It's most accurate about 30 min after you finish, and you can change it later on Today.
+          </div>
+          <div className="grid grid-cols-10 gap-1">
+            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => (
+              <button key={n} onClick={() => { buzz(10); setRPE(String(n)); }}
+                className={`py-3 rounded-lg text-sm font-bold active:scale-95 ${rpe === n ? (n >= 8 ? "bg-red-400 text-slate-950" : n >= 5 ? "bg-amber-300 text-slate-950" : "bg-emerald-300 text-slate-950") : "bg-slate-800 text-slate-400"}`}>{n}</button>
+            ))}
+          </div>
+          <div className="mt-3 text-sm text-center text-slate-300">
+            {load ? <>Workload: <span className="font-mono font-bold text-sky-300">{sum.totalMin} min × {rpe} = {load} AU</span></> : <span className="text-slate-500">Pick a rating to add this session to your workload</span>}
+          </div>
+        </div>
+
+        <button onClick={onSave} disabled={!rpe} className="w-full mt-5 py-5 rounded-3xl bg-gradient-to-r from-sky-400 to-emerald-400 text-slate-950 text-xl font-black shadow-2xl shadow-sky-500/30 disabled:opacity-40 active:scale-[0.97]">
+          Save session
+        </button>
+        <div className="grid grid-cols-2 gap-2 mt-3">
+          <button onClick={onResume} className="py-3 rounded-2xl bg-slate-800 text-sm font-semibold">Back to session</button>
+          <button onClick={() => setConfirmDiscard(true)} className="py-3 rounded-2xl bg-slate-900 border border-red-500/30 text-red-300 text-sm font-semibold">Discard</button>
+        </div>
+        {confirmDiscard && (
+          <div className="mt-3 rounded-2xl bg-red-500/10 border border-red-500/30 p-3 text-sm">
+            <div className="text-red-200 mb-2">Discard this session? Nothing from it will be saved.</div>
+            <div className="grid grid-cols-2 gap-2">
+              <button onClick={() => setConfirmDiscard(false)} className="py-2 rounded-xl bg-slate-800 font-semibold">Keep it</button>
+              <button onClick={onDiscard} className="py-2 rounded-xl bg-red-500 text-white font-bold">Discard</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Climb tab launcher ──
+export function LiveSessionLauncher({ onOpen }) {
+  const [active, setActive] = useState(() => readActiveLiveSession());
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => { setActive(readActiveLiveSession()); setNow(Date.now()); }, 1000);
+    return () => clearInterval(t);
+  }, []);
+  if (active) {
+    const running = active.phase !== "summary";
+    return (
+      <button onClick={onOpen} className="w-full rounded-2xl p-4 bg-gradient-to-r from-emerald-500/25 to-sky-500/20 border border-emerald-400/40 flex items-center justify-between active:scale-[0.99]">
+        <div className="text-left">
+          <div className="text-[10px] uppercase tracking-wider text-emerald-300 flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />{running ? "Session running" : "Session ready to save"}</div>
+          <div className="text-sm font-bold mt-0.5">{(active.climbs || []).length} climbs · tap to {running ? "resume" : "finish"}</div>
+        </div>
+        <div className="font-mono text-2xl font-black tabular-nums">{fmtClock(((active.endedAt || now) - active.startedAt) / 1000)}</div>
+      </button>
+    );
+  }
+  return (
+    <button onClick={onOpen} className="w-full rounded-2xl p-4 bg-gradient-to-r from-sky-500 to-emerald-500 text-slate-950 flex items-center justify-between shadow-lg shadow-sky-500/20 active:scale-[0.99]">
+      <div className="text-left">
+        <div className="text-lg font-black">Start live session</div>
+        <div className="text-xs font-semibold opacity-80">Timers, quick logging, auto workload</div>
+      </div>
+      <div className="w-12 h-12 rounded-full bg-slate-950/15 flex items-center justify-center"><Play size={22} fill="currentColor" /></div>
+    </button>
+  );
+}
+
+// ── Dashboard card ──
+export function LiveSessionsCard({ climbData }) {
+  const sessions = useMemo(() => allLiveSessions(climbData).filter(s => s.summary), [climbData]);
+  if (!sessions.length) return null;
+  const recent = sessions.slice(-10);
+  const chart = recent.map(s => ({
+    label: new Date(s.startedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+    Sends: s.summary.sends,
+    Falls: s.summary.climbs - s.summary.sends,
+    rest: s.summary.avgRestSec,
+    type: s.sessionType,
+  }));
+  const last = sessions[sessions.length - 1];
+  const prev = sessions.slice(0, -1);
+  const mean = (f) => prev.length ? prev.reduce((a, s) => a + (f(s) || 0), 0) / prev.length : null;
+  const stats = [
+    { l: "Climbs", v: last.summary.climbs, m: mean(s => s.summary.climbs), fmt: v => Math.round(v) },
+    { l: "Send %", v: last.summary.sendRate, m: mean(s => s.summary.sendRate), fmt: v => `${Math.round(v)}%` },
+    { l: "Avg rest", v: last.summary.avgRestSec, m: mean(s => s.summary.avgRestSec), fmt: v => fmtClock(v) },
+    { l: "Climbing", v: last.summary.climbSec / 60, m: mean(s => s.summary.climbSec / 60), fmt: v => `${Math.round(v)}m` },
+  ];
+  const ttStyle = { background: "#1e293b", border: "1px solid #334155", borderRadius: 8, fontSize: 11 };
+  return (
+    <div className="bg-slate-800/40 border border-slate-700/30 rounded-2xl p-3">
+      <div className="flex items-center justify-between mb-2">
+        <div className="text-[10px] text-slate-500 uppercase tracking-wider">Live sessions</div>
+        <div className="text-[10px] text-slate-600">{sessions.length} logged</div>
+      </div>
+      <div className="text-[11px] text-slate-400 mb-3">
+        Last: {new Date(last.startedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })} · {LIVE_SESSION_TYPES.find(t => t.type === last.sessionType)?.short || last.sessionType} · {fmtClock(last.summary.totalSec)}{last.sessionRPE ? ` · RPE ${last.sessionRPE}` : ""}
+      </div>
+      <div className="grid grid-cols-4 gap-2 mb-3">
+        {stats.map(x => (
+          <div key={x.l} className="text-center rounded-xl bg-slate-900/50 py-2">
+            <div className="font-mono text-sm font-bold text-slate-200">{x.fmt(x.v || 0)}</div>
+            <div className="text-[9px] text-slate-500 uppercase">{x.l}</div>
+            {x.m !== null && <div className="text-[9px] text-slate-600">avg {x.fmt(x.m)}</div>}
+          </div>
+        ))}
+      </div>
+      {chart.length > 1 && (
+        <ResponsiveContainer width="100%" height={170}>
+          <BarChart data={chart} margin={{ top: 5, right: 5, bottom: 5, left: -20 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+            <XAxis dataKey="label" tick={{ fill: "#64748b", fontSize: 9 }} />
+            <YAxis allowDecimals={false} tick={{ fill: "#64748b", fontSize: 9 }} />
+            <Tooltip contentStyle={ttStyle} formatter={(v, n) => [v, n]} labelFormatter={(l, p) => `${l}${p?.[0]?.payload?.rest ? ` · avg rest ${fmtClock(p[0].payload.rest)}` : ""}`} />
+            <Legend wrapperStyle={{ fontSize: 10 }} />
+            <Bar dataKey="Sends" stackId="a" fill="#34d399" radius={[0, 0, 0, 0]} />
+            <Bar dataKey="Falls" stackId="a" fill="#475569" radius={[4, 4, 0, 0]} />
+          </BarChart>
+        </ResponsiveContainer>
+      )}
+    </div>
+  );
+}

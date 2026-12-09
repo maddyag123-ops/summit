@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, BarChart, Bar, Cell, ComposedChart, Area } from "recharts";
 import { Activity, ChevronLeft, ChevronRight, Plus, Trash2, TrendingUp, AlertTriangle, CheckCircle, MinusCircle, Heart, BarChart3, Mountain, Settings, X, ChevronDown, ChevronUp, Check, Download, Upload, Loader, Users, Calendar } from "lucide-react";
 import { supabase } from './supabase';
+import { LiveSessionScreen, LiveSessionLauncher, LiveSessionsCard, allLiveSessions } from './LiveSession';
 
 // ─── Supabase Storage Layer ───
 async function dbGet(table, userId, fallback) {
@@ -2815,6 +2816,38 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
   const [dupUndoTimeout, setDupUndoTimeout] = useState(null);
   const [nameFocused, setNameFocused] = useState({});
   const [showProjects, setShowProjects] = useState(false);
+  const [showLive, setShowLive] = useState(false);
+
+  // Save a finished live session: its climbs go into the climb log, and one
+  // workload session (total minutes × session RPE) goes into that day's sessions.
+  const saveLiveSession = (ls, sum) => {
+    const date = ls.date || todayStr();
+    const isBoulder = (ls.sessionType || "").includes("Bouldering");
+    const mappedClimbs = ls.climbs.map(c => ({
+      ...emptyClimb(),
+      instrument: settings.instrument,
+      type: ls.sessionType,
+      [isBoulder ? "gradeBoulder" : "gradeSport"]: c.grade || "",
+      sent: !!c.sent, attempts: "1", rpe: c.rpe || "", moves: c.moves || "",
+      notes: c.setLabel ? `Set: ${c.setLabel}` : "",
+      liveSessionId: ls.id, durationSec: Math.round((c.end - c.start) / 1000),
+    }));
+    const record = { id: ls.id, date, startedAt: ls.startedAt, endedAt: ls.endedAt, sessionType: ls.sessionType, setLabel: ls.setLabel || "", sessionRPE: ls.sessionRPE, climbs: ls.climbs, rests: ls.rests, summary: sum };
+    setClimbData(prev => {
+      const cur = prev[date] || emptyDC();
+      return { ...prev, [date]: { ...cur, climbs: [...(cur.climbs || []), ...mappedClimbs], liveSessions: [...(cur.liveSessions || []), record] } };
+    });
+    const labels = [...new Set(ls.climbs.map(c => c.setLabel).filter(Boolean))];
+    const newSession = { ...emptySession(), sessionType: ls.sessionType, sessionDuration: String(sum.totalMin), sessionRPE: String(ls.sessionRPE), notes: `Live session${labels.length ? ` · ${labels.join(", ")}` : ""}`, liveSessionId: ls.id };
+    setDailyData(prev => {
+      const d = prev[date] || emptyDay();
+      const sessions = [...(d.sessions || [])];
+      // Fill an empty placeholder or a Rest entry rather than adding alongside it.
+      const slot = sessions.findIndex(x => (!x.sessionType || x.sessionType === "Rest") && !x.sessionDuration);
+      if (slot >= 0) sessions[slot] = newSession; else sessions.push(newSession);
+      return { ...prev, [date]: { ...d, sessions } };
+    });
+  };
 
   const updateDC = (f, v) => {
     setClimbData(prev => {
@@ -3071,6 +3104,11 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
         </div>
         <button onClick={() => shiftDate(1)} className="p-2 rounded-lg hover:bg-slate-800"><ChevronRight size={20} className="text-slate-400" /></button>
       </div>
+
+      <LiveSessionLauncher onOpen={() => setShowLive(true)} />
+      {showLive && <LiveSessionScreen onClose={() => setShowLive(false)} onSave={saveLiveSession}
+        grades={{ boulder: BOULDER_GRADES, sport: SPORT_GRADES }} lastGrade={lastGradeFor}
+        history={allLiveSessions(climbData)} todayStr={todayStr} />}
 
       <Card>
         <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1">Post-Warmup Baseline</div>
@@ -3955,6 +3993,7 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
           </div>
         </Card>
       )}
+      <LiveSessionsCard climbData={climbData} />
       <div className="flex gap-1 bg-slate-900/50 rounded-xl p-1 flex-wrap">{tabs.map(t => <button key={t.id} onClick={() => setChart(t.id)} className={`flex-1 py-2 rounded-lg text-[10px] font-semibold transition-all min-w-0 ${chart === t.id ? "bg-slate-700/60 text-white" : "text-slate-500 hover:text-slate-300"}`}>{t.l}</button>)}</div>
       <Card className="p-3">
         {chart === "ewma" && <>{ewmaCD.length > 1 ? <><div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">EWMA Acute vs Chronic</div><ResponsiveContainer width="100%" height={240}><LineChart data={ewmaCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis dataKey="date" tick={{ fill: "#64748b", fontSize: 9 }} interval="preserveStartEnd" /><YAxis tick={{ fill: "#64748b", fontSize: 9 }} /><Tooltip contentStyle={ttStyle} /><Legend wrapperStyle={{ fontSize: 11, cursor: 'pointer' }} onClick={(e) => toggleLine(e.dataKey)} formatter={(value, entry) => (<span style={{ color: hiddenLines[entry.dataKey] ? '#475569' : entry.color, textDecoration: hiddenLines[entry.dataKey] ? 'line-through' : 'none' }}>{value}</span>)} /><Line type="monotone" dataKey="acute" stroke="#38bdf8" strokeWidth={2} dot={false} hide={hiddenLines['acute']} name="Acute" /><Line type="monotone" dataKey="chronic" stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 5" dot={false} hide={hiddenLines['chronic']} name="Chronic" /><Line type="monotone" dataKey="fingerAcute" stroke="#FBBF24" strokeWidth={1.5} strokeDasharray="4 4" dot={false} hide={hiddenLines['fingerAcute']} name="Finger Acute" /><Line type="monotone" dataKey="fingerChronic" stroke="#F59E0B" strokeWidth={1} strokeDasharray="4 4" dot={false} hide={hiddenLines['fingerChronic']} name="Finger Chronic" /></LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log 2+ days</div>}</>}
