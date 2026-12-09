@@ -1091,6 +1091,7 @@ export default function ClimbingTracker() {
   const [failedTables, setFailedTables] = useState([]);
   const failedTablesRef = useRef([]);
   const initialized = useRef(false);
+  const loadedUidRef = useRef(null); // uid whose data is currently loaded
   const saveTimers = useRef({});
 
   // Coach View state — coachUsers is { id, username }[]
@@ -1108,12 +1109,17 @@ export default function ClimbingTracker() {
         const adminFlag = session.user.user_metadata?.isAdmin === true;
         setIsAdmin(adminFlag);
         setAuthReady(true);
+        // Supabase re-fires this callback (SIGNED_IN / TOKEN_REFRESHED) whenever the
+        // tab regains focus. If this user's data is already loaded, treat it as a
+        // session refresh only: no reload, no loading screen, no state reset.
+        if (loadedUidRef.current === uid && initialized.current) return;
         setUserId(uid);
         setLoading(true);
         const name = await getProfile(uid);
         if (name) {
           setDisplayName(name);
           await loadDataForUser(uid);
+          if (initialized.current) loadedUidRef.current = uid;
         } else {
           // Authenticated but no profile yet — profile screen will show
           setLoading(false);
@@ -1124,6 +1130,7 @@ export default function ClimbingTracker() {
         setIsAdmin(false);
         setAuthReady(true);
         initialized.current = false;
+        loadedUidRef.current = null;
         setDailyData({});
         setClimbData({});
         setAssessData([]);
@@ -1210,6 +1217,7 @@ export default function ClimbingTracker() {
         showStatus("error", "Some data did not load. Refresh before logging.");
       }
       initialized.current = true;
+      loadedUidRef.current = uid;
     } catch {
       showStatus("error", "Could not load your data — check your connection and refresh");
     } finally {
