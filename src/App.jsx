@@ -2822,29 +2822,39 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
   // workload session (total minutes × session RPE) goes into that day's sessions.
   const saveLiveSession = (ls, sum) => {
     const date = ls.date || todayStr();
-    const isBoulder = (ls.sessionType || "").includes("Bouldering");
-    const mappedClimbs = ls.climbs.map(c => ({
+    const mappedClimbs = ls.climbs.map(c => {
+      const type = c.sessionType || ls.sessionType;
+      const isBoulder = type.includes("Bouldering");
+      return {
       ...emptyClimb(),
       instrument: settings.instrument,
-      type: ls.sessionType,
+      type,
+      route: c.name || "", isProject: !!c.isProject,
       [isBoulder ? "gradeBoulder" : "gradeSport"]: c.grade || "",
       sent: !!c.sent, attempts: "1", rpe: c.rpe || "", moves: c.moves || "",
       notes: c.setLabel ? `Set: ${c.setLabel}` : "",
       liveSessionId: ls.id, durationSec: Math.round((c.end - c.start) / 1000),
-    }));
-    const record = { id: ls.id, date, startedAt: ls.startedAt, endedAt: ls.endedAt, sessionType: ls.sessionType, setLabel: ls.setLabel || "", sessionRPE: ls.sessionRPE, climbs: ls.climbs, rests: ls.rests, summary: sum };
+    }; });
+    const record = { id: ls.id, date, startedAt: ls.startedAt, endedAt: ls.endedAt, sessionType: sum.primaryType || ls.sessionType, typeLog: ls.typeLog || [], setLabel: ls.setLabel || "", sessionRPE: ls.sessionRPE, climbs: ls.climbs, rests: ls.rests, summary: sum };
     setClimbData(prev => {
       const cur = prev[date] || emptyDC();
       return { ...prev, [date]: { ...cur, climbs: [...(cur.climbs || []), ...mappedClimbs], liveSessions: [...(cur.liveSessions || []), record] } };
     });
-    const labels = [...new Set(ls.climbs.map(c => c.setLabel).filter(Boolean))];
-    const newSession = { ...emptySession(), sessionType: ls.sessionType, sessionDuration: String(sum.totalMin), sessionRPE: String(ls.sessionRPE), notes: `Live session${labels.length ? ` · ${labels.join(", ")}` : ""}`, liveSessionId: ls.id };
+    // One workload entry per climbing type used, each with its own share of the
+    // session time in exact minutes (one decimal), all at the session RPE.
+    const typeMin = Object.keys(sum.typeMin || {}).length ? sum.typeMin : { [ls.sessionType]: sum.totalMin };
+    const newSessions = Object.entries(typeMin).map(([type, min]) => {
+      const labels = [...new Set(ls.climbs.filter(c => (c.sessionType || ls.sessionType) === type).map(c => c.setLabel).filter(Boolean))];
+      return { ...emptySession(), sessionType: type, sessionDuration: String(min), sessionRPE: String(ls.sessionRPE), notes: `Live session${labels.length ? ` · ${labels.join(", ")}` : ""}`, liveSessionId: ls.id };
+    });
     setDailyData(prev => {
       const d = prev[date] || emptyDay();
       const sessions = [...(d.sessions || [])];
-      // Fill an empty placeholder or a Rest entry rather than adding alongside it.
-      const slot = sessions.findIndex(x => (!x.sessionType || x.sessionType === "Rest") && !x.sessionDuration);
-      if (slot >= 0) sessions[slot] = newSession; else sessions.push(newSession);
+      newSessions.forEach(ns => {
+        // Fill an empty placeholder or a Rest entry rather than adding alongside it.
+        const slot = sessions.findIndex(x => (!x.sessionType || x.sessionType === "Rest") && !x.sessionDuration);
+        if (slot >= 0) sessions[slot] = ns; else sessions.push(ns);
+      });
       return { ...prev, [date]: { ...d, sessions } };
     });
   };
@@ -3108,7 +3118,8 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
       <LiveSessionLauncher onOpen={() => setShowLive(true)} />
       {showLive && <LiveSessionScreen onClose={() => setShowLive(false)} onSave={saveLiveSession}
         grades={{ boulder: BOULDER_GRADES, sport: SPORT_GRADES }} lastGrade={lastGradeFor}
-        history={allLiveSessions(climbData)} todayStr={todayStr} />}
+        history={allLiveSessions(climbData)} todayStr={todayStr}
+        projectNames={[...new Set(Object.values(climbData).flatMap(d => (d?.climbs || []).filter(c => c.isProject && c.route).map(c => c.route.trim())))]} />}
 
       <Card>
         <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1">Post-Warmup Baseline</div>
