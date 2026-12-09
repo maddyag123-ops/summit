@@ -3604,7 +3604,7 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
   };
 
   // Start a new update for an existing condition
-  const addUpdateForCondition = (condName) => {
+  const addUpdateForCondition = (condName, keepDate) => {
     // Compare trimmed names for this lookup only — doesn't rewrite anything stored.
     const trimmedName = (condName || "").trim();
     const matching = injuryData.filter(e => e._type !== "resolved" && (e.condition || "").trim() === trimmedName);
@@ -3613,7 +3613,7 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
     const latestWithSite = [...sorted].reverse().find(e => e.site);
     const seededCondition = latest ? (latest.condition || "").trim() : trimmedName;
     const seededSite = latestWithSite?.site ? { ...latestWithSite.site } : null;
-    setForm({ ...emptyInjury(), date: todayStr(), condition: seededCondition, site: seededSite, pain: 0 });
+    setForm(p => ({ ...emptyInjury(), date: keepDate && p.date ? p.date : todayStr(), condition: seededCondition, site: seededSite, pain: 0 }));
     setEditing(null);
     setView("log");
     setIsNewCondition(false);
@@ -3643,8 +3643,9 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
                       setIsNewCondition(true);
                       setForm(p => ({ ...p, condition: "" }));
                     } else {
-                      setIsNewCondition(false);
-                      setForm(p => ({ ...p, condition: e.target.value }));
+                      // Picking an existing condition loads that condition's body site too,
+                      // same as "+ Add Update", so the map follows the dropdown.
+                      addUpdateForCondition(e.target.value, true);
                     }
                   }}
                   className="bg-slate-900/60 border border-slate-600/50 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-sky-500/50 appearance-none transition-all">
