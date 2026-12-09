@@ -3504,6 +3504,9 @@ function AssessView({ assessData, setAssessData, settings, injuryData, setInjury
 }
 
 // ─── INJURY VIEW ───
+// Name an entry is tracked under: the typed condition name, or the body-site label
+// when none was typed. Computed on read only, so stored entries are never rewritten.
+const injuryCondName = (e) => ((e?.condition || "").trim() || siteLabel(e?.site) || "").trim();
 function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorted, openNew, onOpenNewHandled }) {
   const [form, setForm] = useState({ ...emptyInjury(), date: todayStr() });
   const [editing, setEditing] = useState(null); // null = new entry, number = editing index
@@ -3531,14 +3534,14 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
   }, [editing]);
 
   const saveNew = () => {
-    const trimmedCondition = (form.condition || "").trim();
+    const trimmedCondition = injuryCondName(form);
     setInjuryData(p => [...p, { ...form, condition: trimmedCondition }]);
     setForm({ ...emptyInjury(), date: todayStr(), condition: trimmedCondition });
     setEditing(null);
   };
   const saveEdit = () => {
     if (editing !== null) {
-      const trimmedCondition = (form.condition || "").trim();
+      const trimmedCondition = injuryCondName(form);
       setInjuryData(p => p.map((x, i) => i === editing ? { ...form, condition: trimmedCondition } : x));
     }
     setForm({ ...emptyInjury(), date: todayStr() });
@@ -3558,7 +3561,7 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
   // Existing condition names for dropdown
   const existingConditions = useMemo(() => {
     const names = new Set();
-    injuryData.forEach(e => { if (e.condition?.trim()) names.add(e.condition.trim()); });
+    injuryData.forEach(e => { if (e._type !== "resolved" || e.condition?.trim()) { const n = e._type === "resolved" ? e.condition.trim() : injuryCondName(e); if (n) names.add(n); } });
     return [...names].sort();
   }, [injuryData]);
 
@@ -3574,7 +3577,7 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
     const grouped = {};
     const resolved = new Set();
     injuryData.forEach(e => {
-      const c = (e.condition || "").trim();
+      const c = e._type === "resolved" ? (e.condition || "").trim() : injuryCondName(e);
       if (!c) return;
       if (e._type === "resolved") { resolved.add(c); return; }
       if (!grouped[c]) grouped[c] = [];
@@ -3607,11 +3610,11 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
   const addUpdateForCondition = (condName, keepDate) => {
     // Compare trimmed names for this lookup only — doesn't rewrite anything stored.
     const trimmedName = (condName || "").trim();
-    const matching = injuryData.filter(e => e._type !== "resolved" && (e.condition || "").trim() === trimmedName);
+    const matching = injuryData.filter(e => e._type !== "resolved" && injuryCondName(e) === trimmedName);
     const sorted = matching.slice().sort((a, b) => (a.date || "").localeCompare(b.date || ""));
     const latest = sorted[sorted.length - 1];
     const latestWithSite = [...sorted].reverse().find(e => e.site);
-    const seededCondition = latest ? (latest.condition || "").trim() : trimmedName;
+    const seededCondition = latest ? injuryCondName(latest) : trimmedName;
     const seededSite = latestWithSite?.site ? { ...latestWithSite.site } : null;
     setForm(p => ({ ...emptyInjury(), date: keepDate && p.date ? p.date : todayStr(), condition: seededCondition, site: seededSite, pain: 0 }));
     setEditing(null);
@@ -3720,7 +3723,7 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
             {e.details && <div className="text-xs text-slate-500 mt-1">{e.details}</div>}
             <div className="flex gap-2 mt-2">
               <button onClick={() => { setForm(e); setEditing(idx); }} className="text-[10px] text-slate-500 hover:text-amber-400">Edit</button>
-              <button onClick={() => addUpdateForCondition(e.condition || "")} className="text-[10px] text-slate-500 hover:text-sky-400">+ Add Update</button>
+              <button onClick={() => addUpdateForCondition(injuryCondName(e))} className="text-[10px] text-slate-500 hover:text-sky-400">+ Add Update</button>
               <button onClick={() => deleteEntry(idx)} className="text-[10px] text-slate-500 hover:text-red-400 ml-auto">Delete</button>
             </div>
           </Card>;
