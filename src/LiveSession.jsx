@@ -7,7 +7,7 @@
 // in localStorage until it is saved or discarded.
 import { useState, useEffect, useMemo, useRef } from "react";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
-import { X, Play, Square, RotateCcw, Check, ChevronDown, ChevronUp, Zap, Flame, Timer } from "lucide-react";
+import { X, Play, Pause, Square, RotateCcw, Check, ChevronDown, ChevronUp, Zap, Flame, Timer } from "lucide-react";
 
 const STORAGE_KEY = "summit_live_session_v1";
 
@@ -41,12 +41,24 @@ export const fmtClock = (sec) => {
 };
 const buzz = (ms = 25) => { try { navigator.vibrate?.(ms); } catch { /* not supported */ } };
 
+// ── pauses ──
+// Milliseconds of pause (finished pauses plus one still running) inside [a, b].
+export function pausedWithin(s, a, b) {
+  const list = [...(s.pauses || [])];
+  if (s.pausedAt) list.push({ start: s.pausedAt, end: Date.now() });
+  return list.reduce((sum, pz) => sum + Math.max(0, Math.min(b, pz.end) - Math.max(a, pz.start)), 0);
+}
+export const activeSessionSec = (s, now) => {
+  const end = s.endedAt || now || Date.now();
+  return Math.max(0, (end - s.startedAt - pausedWithin(s, s.startedAt, end)) / 1000);
+};
+
 // ── stats ──
 export function summarizeLiveSession(s, grades) {
   const end = s.endedAt || Date.now();
   const climbs = s.climbs || [];
   const rests = s.rests || [];
-  const totalSec = (end - s.startedAt) / 1000;
+  const totalSec = activeSessionSec(s, end);
   const climbSec = climbs.reduce((a, c) => a + (c.end - c.start) / 1000, 0);
   const restSec = rests.reduce((a, r) => a + (r.end - r.start) / 1000, 0);
   const sends = climbs.filter(c => c.sent).length;
@@ -80,7 +92,7 @@ export function typeMinutes(s, end) {
   const out = {};
   log.forEach((seg, i) => {
     const segEnd = i + 1 < log.length ? log[i + 1].at : (end || s.endedAt || Date.now());
-    const min = Math.max(0, (segEnd - seg.at) / 60000);
+    const min = Math.max(0, (segEnd - seg.at - pausedWithin(s, seg.at, segEnd)) / 60000);
     out[seg.type] = (out[seg.type] || 0) + min;
   });
   Object.keys(out).forEach(k => { out[k] = Math.round(out[k] * 10) / 10; if (!out[k]) delete out[k]; });
@@ -252,18 +264,36 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
     });
   };
   const updateClimb = (i, patch) => setS(p => ({ ...p, climbs: p.climbs.map((c, j) => j === i ? { ...c, ...patch } : c) }));
+  const pause = () => { buzz(30); setS(p => p.pausedAt ? p : { ...p, pausedAt: Date.now() }); };
+  // Resuming shifts the running climb / rest clocks forward by the pause, so the
+  // paused time counts toward nothing: not session time, climbing, rest or workload.
+  const resume = () => {
+    buzz(30);
+    setS(p => {
+      if (!p.pausedAt) return p;
+      const t = Date.now(), d = t - p.pausedAt;
+      return {
+        ...p, pausedAt: null, pauses: [...(p.pauses || []), { start: p.pausedAt, end: t }],
+        climbStart: p.phase === "climbing" && p.climbStart ? p.climbStart + d : p.climbStart,
+        lastRestStart: p.lastRestStart ? p.lastRestStart + d : null,
+      };
+    });
+  };
   const deleteClimb = (i) => { setS(p => ({ ...p, climbs: p.climbs.filter((_, j) => j !== i) })); setEditIdx(null); };
 
   const endSession = () => {
     buzz(50);
     setConfirmEnd(false);
-    setS(p => {
-      const t = Date.now();
+    setS(p0 => {
+      const t0 = Date.now();
+      // Close an open pause first; a climb paused mid-way ends where it was paused.
+      const p = p0.pausedAt ? { ...p0, pausedAt: null, pauses: [...(p0.pauses || []), { start: p0.pausedAt, end: t0 }] } : p0;
+      const t = p0.pausedAt || t0;
       // A climb still in progress counts as finished now, logged as not sent.
       let climbs = p.climbs;
       if (p.phase === "climbing") climbs = [...climbs, { start: p.climbStart, end: t, grade: p.draft.grade, sent: false, rpe: "", moves: "", setLabel: p.setLabel || "", sessionType: p.sessionType, name: (p.draft.name || "").trim(), isProject: !!p.draft.isProject }];
       if (p.phase === "logging") climbs = [...climbs, { start: p.climbStart, end: p.climbEnd, grade: p.draft.grade, sent: false, rpe: p.draft.rpe, moves: p.draft.moves, setLabel: p.setLabel || "", sessionType: p.sessionType, name: (p.draft.name || "").trim(), isProject: !!p.draft.isProject }];
-      const ended = { ...p, climbs, endedAt: t, phase: "summary", lastRestStart: null };
+      const ended = { ...p, climbs, endedAt: t0, phase: "summary", lastRestStart: null };
       const sum = summarizeLiveSession(ended, grades);
       return { ...ended, sessionRPE: sum.avgRpe ? String(Math.round(sum.avgRpe)) : "" };
     });
@@ -281,9 +311,10 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
 
   // ── derived live numbers ──
   const sum = s ? summarizeLiveSession(s, grades) : null;
-  const sessionSec = s ? ((s.endedAt || now) - s.startedAt) / 1000 : 0;
-  const climbSec = s?.phase === "climbing" ? (now - s.climbStart) / 1000 : 0;
-  const restSec = s?.lastRestStart ? (now - s.lastRestStart) / 1000 : 0;
+  const clockNow = s?.pausedAt || now;
+  const sessionSec = s ? activeSessionSec(s, now) : 0;
+  const climbSec = s?.phase === "climbing" ? (clockNow - s.climbStart) / 1000 : 0;
+  const restSec = s?.lastRestStart ? (clockNow - s.lastRestStart) / 1000 : 0;
   let sendStreak = 0;
   if (s) for (let i = s.climbs.length - 1; i >= 0 && s.climbs[i].sent; i--) sendStreak++;
 
@@ -326,8 +357,23 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
           <div className="text-[10px] uppercase tracking-[0.2em] text-slate-500">Session</div>
           <div className="font-mono text-xl font-bold tabular-nums">{fmtClock(sessionSec)}</div>
         </div>
-        <button onClick={() => setConfirmEnd(true)} className="px-3 py-1.5 rounded-full bg-red-500/15 border border-red-500/30 text-red-300 text-xs font-bold active:scale-95">End</button>
+        <div className="flex items-center gap-2">
+          <button onClick={pause} className="px-3 py-1.5 rounded-full bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold active:scale-95 flex items-center gap-1"><Pause size={12} fill="currentColor" /> Pause</button>
+          <button onClick={() => setConfirmEnd(true)} className="px-3 py-1.5 rounded-full bg-red-500/15 border border-red-500/30 text-red-300 text-xs font-bold active:scale-95">End</button>
+        </div>
       </div>
+
+      {s.pausedAt && (
+        <div className="fixed inset-0 z-[85] bg-slate-950/90 backdrop-blur flex flex-col items-center justify-center px-6 text-center">
+          <div className="text-6xl">⏸</div>
+          <div className="text-3xl font-black mt-3">Paused</div>
+          <div className="text-sm text-slate-400 mt-2">Clocks are stopped. Paused time won't count toward your session, rest or workload.</div>
+          <div className="font-mono text-slate-500 mt-4">Paused for {fmtClock((now - s.pausedAt) / 1000)}</div>
+          <div className="font-mono text-slate-300 mt-1">Session so far {fmtClock(sessionSec)}</div>
+          <button onClick={resume} className="mt-8 w-full max-w-sm py-6 rounded-3xl bg-gradient-to-r from-emerald-400 to-teal-400 text-slate-950 text-2xl font-black shadow-2xl shadow-emerald-500/30 active:scale-[0.97] flex items-center justify-center gap-3"><Play size={26} fill="currentColor" /> Resume</button>
+          <button onClick={() => setConfirmEnd(true)} className="mt-3 text-sm text-red-300 font-semibold">End session</button>
+        </div>
+      )}
 
       {/* type + set label */}
       <div className="flex items-center justify-center gap-2 mt-2 px-4">
@@ -424,13 +470,7 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
                 ))}
               </div>
             </div>
-            <div className="mt-4 flex items-center justify-center gap-3">
-              <span className="text-[10px] uppercase tracking-wider text-slate-500">Moves (optional)</span>
-              <button onClick={() => setDraft("moves", String(Math.max(0, (Number(s.draft.moves) || 0) - 1)) || "")} className="w-10 h-10 rounded-full bg-slate-800 text-xl font-bold active:scale-95">−</button>
-              <input value={s.draft.moves} inputMode="numeric" onChange={e => setDraft("moves", e.target.value.replace(/\D/g, "").slice(0, 3))} placeholder="–"
-                className="w-14 text-center bg-transparent font-mono text-2xl font-bold focus:outline-none" />
-              <button onClick={() => setDraft("moves", String((Number(s.draft.moves) || 0) + 1))} className="w-10 h-10 rounded-full bg-slate-800 text-xl font-bold active:scale-95">+</button>
-            </div>
+            <MovesPicker label="Moves (optional)" value={s.draft.moves} onChange={v => setDraft("moves", v)} />
             <div className="text-center text-[11px] text-slate-500 mt-1">Session moves: {(sum.totalMoves || 0) + (Number(s.draft.moves) || 0)}</div>
             <NameRow draft={s.draft} setDraft={setDraft} open={showName || !!s.draft.name || ["Projecting", "Limit"].includes(s.setLabel)} onOpen={() => setShowName(true)} projectNames={projectNames} />
             <div className="grid grid-cols-2 gap-3 mt-5">
@@ -464,7 +504,7 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
         onChange={patch => updateClimb(editIdx, patch)} onDelete={() => deleteClimb(editIdx)} onClose={() => setEditIdx(null)} />}
 
       {confirmEnd && (
-        <div className="fixed inset-0 z-[90] bg-slate-950/80 backdrop-blur flex items-end sm:items-center justify-center p-4" onClick={() => setConfirmEnd(false)}>
+        <div className="fixed inset-0 z-[96] bg-slate-950/80 backdrop-blur flex items-end sm:items-center justify-center p-4" onClick={() => setConfirmEnd(false)}>
           <div className="w-full max-w-sm rounded-3xl bg-slate-900 border border-slate-700 p-5" onClick={e => e.stopPropagation()}>
             <div className="text-lg font-bold mb-1">Wrap up the session?</div>
             <div className="text-sm text-slate-400 mb-4">{s.climbs.length} climbs in {fmtClock(sessionSec)}. You'll see your summary and rate the session next.</div>
@@ -486,13 +526,42 @@ function NameRow({ draft, setDraft, open, onOpen, projectNames }) {
     </div>
   );
   return (
-    <div className="mt-3 flex gap-2 items-center">
+    <div className="mt-3">
+    {projectNames.length > 0 && (
+      <select value="" onChange={e => { if (!e.target.value) return; setDraft("name", e.target.value); setDraft("isProject", true); }}
+        className="w-full mb-2 bg-violet-500/10 border border-violet-400/30 text-violet-200 rounded-xl px-3 py-2.5 text-sm font-semibold focus:outline-none appearance-none">
+        <option value="">★ Pick from your projects ▾</option>
+        {projectNames.map(n => <option key={n} value={n}>{n}</option>)}
+      </select>
+    )}
+    <div className="flex gap-2 items-center">
       <input list="summit-project-names" value={draft.name || ""} onChange={e => setDraft("name", e.target.value.slice(0, 40))} placeholder="Climb name (e.g. The Crimp Prow)"
         className="flex-1 min-w-0 bg-slate-900/80 border border-slate-700 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-sky-500" />
       <datalist id="summit-project-names">{projectNames.map(n => <option key={n} value={n} />)}</datalist>
       <button onClick={() => setDraft("isProject", !draft.isProject)} className={`shrink-0 px-3 py-2.5 rounded-xl text-xs font-bold border active:scale-95 ${draft.isProject ? "bg-violet-400/20 text-violet-200 border-violet-400/40" : "bg-slate-800 text-slate-400 border-slate-700"}`}>
         {draft.isProject ? "★ Project" : "☆ Project"}
       </button>
+    </div>
+    </div>
+  );
+}
+
+// Moves: drag the slider, tap −/+, or type a number.
+function MovesPicker({ label, value, onChange }) {
+  const n = Number(value) || 0;
+  const max = Math.max(30, Math.ceil((n + 5) / 10) * 10);
+  return (
+    <div className="mt-4">
+      <div className="flex items-center gap-3">
+        <span className="text-[10px] uppercase tracking-wider text-slate-500 flex-1">{label}</span>
+        <button onClick={() => { buzz(8); onChange(String(Math.max(0, n - 1))); }} className="w-10 h-10 rounded-full bg-slate-800 text-xl font-bold active:scale-95">−</button>
+        <input value={value || ""} inputMode="numeric" onChange={e => onChange(e.target.value.replace(/\D/g, "").slice(0, 3))} placeholder="–"
+          className="w-14 text-center bg-transparent font-mono text-2xl font-bold focus:outline-none border-b border-slate-700" />
+        <button onClick={() => { buzz(8); onChange(String(n + 1)); }} className="w-10 h-10 rounded-full bg-slate-800 text-xl font-bold active:scale-95">+</button>
+      </div>
+      <input type="range" min="0" max={max} step="1" value={n} onChange={e => onChange(e.target.value === "0" ? "" : e.target.value)}
+        className="summit-range w-full mt-3" aria-label={label} />
+      <div className="flex justify-between text-[9px] text-slate-600 font-mono -mt-0.5"><span>0</span><span>{max / 2}</span><span>{max}</span></div>
     </div>
   );
 }
@@ -525,13 +594,7 @@ function ClimbEditor({ climb, index, grades, fallbackType, projectNames, onChang
               className={`py-2.5 rounded-lg text-sm font-bold ${climb.rpe === String(n) ? (n >= 8 ? "bg-red-400 text-slate-950" : n >= 5 ? "bg-amber-300 text-slate-950" : "bg-emerald-300 text-slate-950") : "bg-slate-800 text-slate-400"}`}>{n}</button>
           ))}
         </div>
-        <div className="mt-4 flex items-center gap-3">
-          <span className="text-[10px] uppercase tracking-wider text-slate-500 flex-1">Moves</span>
-          <button onClick={() => onChange({ moves: String(Math.max(0, (Number(climb.moves) || 0) - 1)) })} className="w-10 h-10 rounded-full bg-slate-800 text-xl font-bold">−</button>
-          <input value={climb.moves || ""} inputMode="numeric" onChange={e => onChange({ moves: e.target.value.replace(/\D/g, "").slice(0, 3) })} placeholder="–"
-            className="w-14 text-center bg-transparent font-mono text-2xl font-bold focus:outline-none" />
-          <button onClick={() => onChange({ moves: String((Number(climb.moves) || 0) + 1) })} className="w-10 h-10 rounded-full bg-slate-800 text-xl font-bold">+</button>
-        </div>
+        <MovesPicker label="Moves" value={climb.moves || ""} onChange={v => onChange({ moves: v })} />
         <NameRow draft={climb} setDraft={(f, v) => onChange({ [f]: v })} open projectNames={projectNames} />
         <button onClick={onClose} className="w-full mt-5 py-3.5 rounded-2xl bg-sky-400 text-slate-950 font-bold">Done</button>
         {!confirmDel
@@ -736,10 +799,10 @@ export function LiveSessionLauncher({ onOpen }) {
     return (
       <button onClick={onOpen} className="w-full rounded-2xl p-4 bg-gradient-to-r from-emerald-500/25 to-sky-500/20 border border-emerald-400/40 flex items-center justify-between active:scale-[0.99]">
         <div className="text-left">
-          <div className="text-[10px] uppercase tracking-wider text-emerald-300 flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />{running ? "Session running" : "Session ready to save"}</div>
+          <div className="text-[10px] uppercase tracking-wider text-emerald-300 flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />{!running ? "Session ready to save" : active.pausedAt ? "Session paused" : "Session running"}</div>
           <div className="text-sm font-bold mt-0.5">{(active.climbs || []).length} climbs · tap to {running ? "resume" : "finish"}</div>
         </div>
-        <div className="font-mono text-2xl font-black tabular-nums">{fmtClock(((active.endedAt || now) - active.startedAt) / 1000)}</div>
+        <div className="font-mono text-2xl font-black tabular-nums">{fmtClock(activeSessionSec(active, now))}</div>
       </button>
     );
   }
@@ -751,6 +814,114 @@ export function LiveSessionLauncher({ onOpen }) {
       </div>
       <div className="w-12 h-12 rounded-full bg-slate-950/15 flex items-center justify-center"><Play size={22} fill="currentColor" /></div>
     </button>
+  );
+}
+
+// ── Saved sessions (Climb tab) ──
+export function SavedLiveSessions({ climbData, grades, projectNames, onUpdate, onDelete }) {
+  const sessions = useMemo(() => allLiveSessions(climbData).reverse(), [climbData]);
+  const [showAll, setShowAll] = useState(false);
+  const [openId, setOpenId] = useState(null);
+  if (!sessions.length) return null;
+  const shown = showAll ? sessions : sessions.slice(0, 3);
+  const open = sessions.find(x => x.id === openId);
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between px-1">
+        <div className="text-[10px] text-slate-500 uppercase tracking-wider">Saved sessions</div>
+        {sessions.length > 3 && <button onClick={() => setShowAll(v => !v)} className="text-[10px] text-sky-400">{showAll ? "Show less" : `All ${sessions.length}`}</button>}
+      </div>
+      {shown.map(ls => {
+        const sm = ls.summary || {};
+        return (
+          <button key={ls.id} onClick={() => setOpenId(ls.id)} className="w-full text-left rounded-xl bg-slate-800/40 border border-slate-700/40 px-3 py-2.5 flex items-center justify-between active:scale-[0.99]">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-200 truncate">
+                {new Date(ls.startedAt).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })} · {LIVE_SESSION_TYPES.find(t => t.type === ls.sessionType)?.short || ls.sessionType}
+              </div>
+              <div className="text-[11px] text-slate-500">{sm.climbs || 0} climbs · {sm.sends || 0} sent · {fmtClock(sm.totalSec)}{ls.sessionRPE ? ` · RPE ${ls.sessionRPE}` : ""}{sm.totalMoves ? ` · ${sm.totalMoves} moves` : ""}</div>
+            </div>
+            <span className="text-[11px] text-sky-400 shrink-0 ml-2">Edit</span>
+          </button>
+        );
+      })}
+      {open && <SavedSessionEditor ls={open} grades={grades} projectNames={projectNames}
+        onClose={() => setOpenId(null)}
+        onSave={(next, edited) => { onUpdate(open, next, edited); setOpenId(null); }}
+        onDelete={() => { onDelete(open); setOpenId(null); }} />}
+    </div>
+  );
+}
+
+function SavedSessionEditor({ ls, grades, projectNames, onClose, onSave, onDelete }) {
+  // Each climb remembers its original position so edits can be matched to the
+  // copies already in the climb log.
+  const [climbs, setClimbs] = useState(() => (ls.climbs || []).map((c, i) => ({ ...c, _orig: i })));
+  const [rpe, setRpe] = useState(ls.sessionRPE || "");
+  const [editIdx, setEditIdx] = useState(null);
+  const [confirmDel, setConfirmDel] = useState(false);
+  const draft = { ...ls, climbs, sessionRPE: rpe };
+  const sum = summarizeLiveSession(draft, grades);
+  const save = () => {
+    const clean = climbs.map(({ _orig, ...c }) => c);
+    const next = { ...ls, climbs: clean, sessionRPE: rpe, summary: summarizeLiveSession({ ...ls, climbs: clean }, grades) };
+    onSave(next, climbs);
+  };
+  return (
+    <div className="fixed inset-0 z-[70] bg-slate-950 text-white overflow-y-auto" style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
+      <div className="max-w-md mx-auto px-5 pb-10">
+        <div className="flex items-center justify-between pt-3">
+          <button onClick={onClose} className="p-2 -ml-2 text-slate-400"><X size={24} /></button>
+          <div className="text-xs uppercase tracking-[0.2em] text-slate-500">Edit session</div>
+          <div className="w-8" />
+        </div>
+        <div className="mt-2 text-xl font-black">{new Date(ls.startedAt).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })}</div>
+        <div className="text-sm text-slate-400">{Object.keys(sum.typeMin || {}).map(t => LIVE_SESSION_TYPES.find(x => x.type === t)?.short || t).join(" + ")} · {fmtClock(sum.totalSec)}</div>
+        <div className="grid grid-cols-4 gap-2 mt-4">
+          {[{ l: "Climbs", v: sum.climbs }, { l: "Sends", v: sum.sends }, { l: "Moves", v: sum.totalMoves || "–" }, { l: "Avg rest", v: sum.avgRestSec ? fmtClock(sum.avgRestSec) : "–" }].map(x => (
+            <div key={x.l} className="rounded-2xl bg-slate-900 border border-slate-800 py-2 text-center">
+              <div className="font-mono font-bold">{x.v}</div><div className="text-[9px] uppercase text-slate-500">{x.l}</div>
+            </div>
+          ))}
+        </div>
+        <div className="mt-4 rounded-3xl bg-slate-900 border border-slate-800 p-4">
+          <div className="flex items-center justify-between mb-2"><div className="font-bold">Climbs</div><div className="text-[11px] text-slate-500">Tap to edit</div></div>
+          {climbs.length === 0 && <div className="text-sm text-slate-500">No climbs.</div>}
+          <div className="flex flex-wrap gap-1.5">
+            {climbs.map((c, i) => (
+              <button key={i} onClick={() => setEditIdx(i)} className={`px-2.5 py-1.5 rounded-lg text-xs font-bold ${c.sent ? "bg-emerald-400/20 text-emerald-200 border border-emerald-400/30" : "bg-slate-800 text-slate-400 border border-slate-700"}`}>
+                <span className="font-mono">{c.isProject ? "★ " : ""}{c.grade || "?"}{c.sent ? " ✓" : ""}</span>
+                {(c.name || c.moves || c.rpe) && <span className="font-normal opacity-80"> · {[c.name, c.moves && `${c.moves}mv`, c.rpe && `RPE ${c.rpe}`].filter(Boolean).join(" · ")}</span>}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="mt-4 rounded-3xl bg-slate-900 border border-slate-800 p-4">
+          <div className="font-bold mb-2">Session RPE</div>
+          <div className="grid grid-cols-10 gap-1">
+            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => (
+              <button key={n} onClick={() => setRpe(String(n))} className={`py-3 rounded-lg text-sm font-bold ${Number(rpe) === n ? (n >= 8 ? "bg-red-400 text-slate-950" : n >= 5 ? "bg-amber-300 text-slate-950" : "bg-emerald-300 text-slate-950") : "bg-slate-800 text-slate-400"}`}>{n}</button>
+            ))}
+          </div>
+          {Number(rpe) > 0 && <div className="mt-2 text-sm text-center text-slate-300">Workload: <span className="font-mono font-bold text-sky-300">{sum.totalMin} min × {rpe} = {Math.round(sum.totalMin * Number(rpe) * 10) / 10} AU</span></div>}
+        </div>
+        <button onClick={save} className="w-full mt-5 py-4 rounded-3xl bg-gradient-to-r from-sky-400 to-emerald-400 text-slate-950 text-lg font-black">Save changes</button>
+        <div className="text-[11px] text-slate-500 text-center mt-2">Updates this session, its climbs in your Climb log, and its workload on Today.</div>
+        {!confirmDel
+          ? <button onClick={() => setConfirmDel(true)} className="w-full mt-4 py-2.5 text-sm text-red-300">Delete this session</button>
+          : <div className="mt-3 rounded-2xl bg-red-500/10 border border-red-500/30 p-3 text-sm">
+              <div className="text-red-200 mb-2">Delete this session? Its climbs and its workload entry will be removed too. This can't be undone.</div>
+              <div className="grid grid-cols-2 gap-2">
+                <button onClick={() => setConfirmDel(false)} className="py-2 rounded-xl bg-slate-800 font-semibold">Keep it</button>
+                <button onClick={onDelete} className="py-2 rounded-xl bg-red-500 text-white font-bold">Delete</button>
+              </div>
+            </div>}
+      </div>
+      {editIdx !== null && climbs[editIdx] && <ClimbEditor climb={climbs[editIdx]} index={editIdx} grades={grades} fallbackType={ls.sessionType} projectNames={projectNames}
+        onChange={patch => setClimbs(cs => cs.map((c, j) => j === editIdx ? { ...c, ...patch } : c))}
+        onDelete={() => { setClimbs(cs => cs.filter((_, j) => j !== editIdx)); setEditIdx(null); }}
+        onClose={() => setEditIdx(null)} />}
+    </div>
   );
 }
 

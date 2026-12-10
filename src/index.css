@@ -18,3 +18,7 @@
   100% { transform: scale(1.05); opacity: 0; }
 }
 .summit-sent-badge { animation: summit-sent-badge 1s ease-out forwards; }
+/* Live session moves slider: big, thumb-friendly */
+.summit-range { -webkit-appearance: none; appearance: none; height: 10px; border-radius: 9999px; background: #1e293b; outline: none; }
+.summit-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 30px; height: 30px; border-radius: 9999px; background: #38bdf8; border: 3px solid #0f172a; box-shadow: 0 0 0 2px #38bdf8; }
+.summit-range::-moz-range-thumb { width: 30px; height: 30px; border-radius: 9999px; background: #38bdf8; border: 3px solid #0f172a; }

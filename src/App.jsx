@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, BarChart, Bar, Cell, ComposedChart, Area } from "recharts";
 import { Activity, ChevronLeft, ChevronRight, Plus, Trash2, TrendingUp, AlertTriangle, CheckCircle, MinusCircle, Heart, BarChart3, Mountain, Settings, X, ChevronDown, ChevronUp, Check, Download, Upload, Loader, Users, Calendar } from "lucide-react";
 import { supabase } from './supabase';
-import { LiveSessionScreen, LiveSessionLauncher, LiveSessionsCard, allLiveSessions } from './LiveSession';
+import { LiveSessionScreen, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions } from './LiveSession';
 
 // ─── Supabase Storage Layer ───
 async function dbGet(table, userId, fallback) {
@@ -2817,6 +2817,45 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
   const [nameFocused, setNameFocused] = useState({});
   const [showProjects, setShowProjects] = useState(false);
   const [showLive, setShowLive] = useState(false);
+  const liveProjectNames = useMemo(() => [...new Set(Object.values(climbData).flatMap(d => (d?.climbs || []).filter(c => c.isProject && c.route).map(c => c.route.trim())))].sort(), [climbData]);
+
+  // Edit a saved live session. `edited` climbs carry _orig (their position in the
+  // saved session); the climb-log copies are matched by that order and patched in
+  // place, so anything added in the Climb log (e.g. Tindeq readings) is kept.
+  const updateLiveSession = (oldLs, next, edited) => {
+    const date = oldLs.date;
+    setClimbData(prev => {
+      const cur = prev[date]; if (!cur) return prev;
+      let k = 0;
+      const climbs = [];
+      (cur.climbs || []).forEach(c => {
+        if (c.liveSessionId !== oldLs.id) { climbs.push(c); return; }
+        const e = edited.find(x => x._orig === k); k++;
+        if (!e) return; // deleted in the editor
+        const type = e.sessionType || oldLs.sessionType;
+        const isBoulder = type.includes("Bouldering");
+        climbs.push({ ...c, type, route: e.name || "", isProject: !!e.isProject, sent: !!e.sent, rpe: e.rpe || "", moves: e.moves || "",
+          gradeBoulder: isBoulder ? (e.grade || "") : "", gradeSport: isBoulder ? "" : (e.grade || "") });
+      });
+      const liveSessions = (cur.liveSessions || []).map(x => x.id === oldLs.id ? { ...next, date } : x);
+      return { ...prev, [date]: { ...cur, climbs, liveSessions } };
+    });
+    setDailyData(prev => {
+      const d = prev[date]; if (!d) return prev;
+      return { ...prev, [date]: { ...d, sessions: (d.sessions || []).map(x => x.liveSessionId === oldLs.id ? { ...x, sessionRPE: String(next.sessionRPE) } : x) } };
+    });
+  };
+  const deleteLiveSession = (ls) => {
+    const date = ls.date;
+    setClimbData(prev => {
+      const cur = prev[date]; if (!cur) return prev;
+      return { ...prev, [date]: { ...cur, climbs: (cur.climbs || []).filter(c => c.liveSessionId !== ls.id), liveSessions: (cur.liveSessions || []).filter(x => x.id !== ls.id) } };
+    });
+    setDailyData(prev => {
+      const d = prev[date]; if (!d) return prev;
+      return { ...prev, [date]: { ...d, sessions: (d.sessions || []).filter(x => x.liveSessionId !== ls.id) } };
+    });
+  };
 
   // Save a finished live session: its climbs go into the climb log, and one
   // workload session (total minutes × session RPE) goes into that day's sessions.
@@ -2835,7 +2874,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
       notes: c.setLabel ? `Set: ${c.setLabel}` : "",
       liveSessionId: ls.id, durationSec: Math.round((c.end - c.start) / 1000),
     }; });
-    const record = { id: ls.id, date, startedAt: ls.startedAt, endedAt: ls.endedAt, sessionType: sum.primaryType || ls.sessionType, typeLog: ls.typeLog || [], setLabel: ls.setLabel || "", sessionRPE: ls.sessionRPE, climbs: ls.climbs, rests: ls.rests, summary: sum };
+    const record = { id: ls.id, date, startedAt: ls.startedAt, endedAt: ls.endedAt, sessionType: sum.primaryType || ls.sessionType, typeLog: ls.typeLog || [], pauses: ls.pauses || [], setLabel: ls.setLabel || "", sessionRPE: ls.sessionRPE, climbs: ls.climbs, rests: ls.rests, summary: sum };
     setClimbData(prev => {
       const cur = prev[date] || emptyDC();
       return { ...prev, [date]: { ...cur, climbs: [...(cur.climbs || []), ...mappedClimbs], liveSessions: [...(cur.liveSessions || []), record] } };
@@ -3118,8 +3157,9 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
       <LiveSessionLauncher onOpen={() => setShowLive(true)} />
       {showLive && <LiveSessionScreen onClose={() => setShowLive(false)} onSave={saveLiveSession}
         grades={{ boulder: BOULDER_GRADES, sport: SPORT_GRADES }} lastGrade={lastGradeFor}
-        history={allLiveSessions(climbData)} todayStr={todayStr}
-        projectNames={[...new Set(Object.values(climbData).flatMap(d => (d?.climbs || []).filter(c => c.isProject && c.route).map(c => c.route.trim())))]} />}
+        history={allLiveSessions(climbData)} todayStr={todayStr} projectNames={liveProjectNames} />}
+      <SavedLiveSessions climbData={climbData} grades={{ boulder: BOULDER_GRADES, sport: SPORT_GRADES }} projectNames={liveProjectNames}
+        onUpdate={updateLiveSession} onDelete={deleteLiveSession} />
 
       <Card>
         <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1">Post-Warmup Baseline</div>
