@@ -49,6 +49,8 @@ export function pausedWithin(s, a, b) {
   return list.reduce((sum, pz) => sum + Math.max(0, Math.min(b, pz.end) - Math.max(a, pz.start)), 0);
 }
 export const activeSessionSec = (s, now) => {
+  // A user-entered total (e.g. forgot to start the timer) wins once the session has ended.
+  if (s.endedAt && s.durationOverrideSec > 0) return s.durationOverrideSec;
   const end = s.endedAt || now || Date.now();
   return Math.max(0, (end - s.startedAt - pausedWithin(s, s.startedAt, end)) / 1000);
 };
@@ -95,6 +97,12 @@ export function typeMinutes(s, end) {
     const min = Math.max(0, (segEnd - seg.at - pausedWithin(s, seg.at, segEnd)) / 60000);
     out[seg.type] = (out[seg.type] || 0) + min;
   });
+  // If the total was edited by hand, scale each type's share to match it.
+  const raw = Object.values(out).reduce((a, b) => a + b, 0);
+  if (s.endedAt && s.durationOverrideSec > 0 && raw > 0) {
+    const f = (s.durationOverrideSec / 60) / raw;
+    Object.keys(out).forEach(k => { out[k] *= f; });
+  }
   Object.keys(out).forEach(k => { out[k] = Math.round(out[k] * 10) / 10; if (!out[k]) delete out[k]; });
   return out;
 }
@@ -160,6 +168,7 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [editIdx, setEditIdx] = useState(null);
   const [showName, setShowName] = useState(false);
+  const [timeSheet, setTimeSheet] = useState(null); // session or climb
   const wakeLock = useRef(null);
   // Ring scales with screen height so the big buttons and climb list always fit.
   const [vh, setVh] = useState(() => window.innerHeight);
@@ -279,6 +288,36 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
       };
     });
   };
+  // Move the session start (forgot to press start). Never after the first climb or now.
+  const shiftSessionStart = (deltaMs) => {
+    buzz(10);
+    setS(p => {
+      const firstClimb = p.climbs.length ? p.climbs[0].start : (p.phase !== "ready" && p.climbStart) || Date.now();
+      const startedAt = Math.min(p.startedAt + deltaMs, firstClimb, Date.now());
+      const typeLog = (p.typeLog && p.typeLog.length ? p.typeLog : [{ type: p.sessionType, at: p.startedAt }]).map((t, i) => i === 0 ? { ...t, at: startedAt } : t);
+      return { ...p, startedAt, typeLog };
+    });
+  };
+  const setSessionStartClock = (hhmm) => {
+    const [h, m] = hhmm.split(":").map(Number);
+    if (isNaN(h) || isNaN(m)) return;
+    const d = new Date(s.startedAt); d.setHours(h, m, 0, 0);
+    if (d.getTime() > Date.now()) d.setDate(d.getDate() - 1);
+    shiftSessionStart(d.getTime() - s.startedAt);
+  };
+  // Move the current climb's start (forgot to press Start climb). Stays after the
+  // previous climb ended and before now; the rest before it shrinks to match.
+  const shiftClimbStart = (deltaMs) => {
+    buzz(10);
+    setS(p => {
+      if (p.phase !== "climbing" || !p.climbStart) return p;
+      const lastRest = p.rests.length && p.rests[p.rests.length - 1].end === p.climbStart ? p.rests[p.rests.length - 1] : null;
+      const floor = lastRest ? lastRest.start : p.startedAt;
+      const climbStart = Math.max(floor, Math.min(Date.now(), p.climbStart + deltaMs));
+      const rests = lastRest ? [...p.rests.slice(0, -1), { ...lastRest, end: climbStart }] : p.rests;
+      return { ...p, climbStart, rests };
+    });
+  };
   const deleteClimb = (i) => { setS(p => ({ ...p, climbs: p.climbs.filter((_, j) => j !== i) })); setEditIdx(null); };
 
   const endSession = () => {
@@ -334,7 +373,8 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
       <>
       <SummaryScreen s={s} sum={sum} last={lastSameType} grades={grades}
         setRPE={v => setS(p => ({ ...p, sessionRPE: v }))} onEditClimb={setEditIdx}
-        onSave={save} onResume={() => setS(p => ({ ...p, phase: "ready", endedAt: null, lastRestStart: p.climbs.length ? Date.now() : null }))}
+        setTotal={sec => setS(p => ({ ...p, durationOverrideSec: sec }))}
+        onSave={save} onResume={() => setS(p => ({ ...p, phase: "ready", endedAt: null, durationOverrideSec: null, lastRestStart: p.climbs.length ? Date.now() : null }))}
         confirmDiscard={confirmDiscard} setConfirmDiscard={setConfirmDiscard} onDiscard={discard} />
       {editIdx !== null && s.climbs[editIdx] && <ClimbEditor climb={s.climbs[editIdx]} index={editIdx} grades={grades} fallbackType={s.sessionType} projectNames={projectNames}
         onChange={patch => updateClimb(editIdx, patch)} onDelete={() => deleteClimb(editIdx)} onClose={() => setEditIdx(null)} />}
@@ -353,10 +393,10 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
       {/* header */}
       <div className="flex items-center justify-between px-4 pt-3">
         <button onClick={onClose} className="p-2 -ml-2 text-slate-400 active:scale-95" aria-label="Minimise"><ChevronDown size={24} /></button>
-        <div className="text-center">
-          <div className="text-[10px] uppercase tracking-[0.2em] text-slate-500">Session</div>
+        <button onClick={() => setTimeSheet("session")} className="text-center active:scale-95">
+          <div className="text-[10px] uppercase tracking-[0.2em] text-slate-500">Session ✎</div>
           <div className="font-mono text-xl font-bold tabular-nums">{fmtClock(sessionSec)}</div>
-        </div>
+        </button>
         <div className="flex items-center gap-2">
           <button onClick={pause} className="px-3 py-1.5 rounded-full bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold active:scale-95 flex items-center gap-1"><Pause size={12} fill="currentColor" /> Pause</button>
           <button onClick={() => setConfirmEnd(true)} className="px-3 py-1.5 rounded-full bg-red-500/15 border border-red-500/30 text-red-300 text-xs font-bold active:scale-95">End</button>
@@ -428,6 +468,7 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
               <div className={`font-mono ${bigNum} font-black tabular-nums`}>{fmtClock(climbSec)}</div>
               {s.draft.grade && <div className="mt-2 px-3 py-1 rounded-full bg-emerald-400/15 text-emerald-200 text-sm font-bold">{s.draft.grade}</div>}
             </Ring>
+            <button onClick={() => setTimeSheet("climb")} className="mt-3 text-xs text-emerald-300/80 font-semibold active:scale-95">Started late? Adjust climb time</button>
             <button onClick={doneClimb} className="mt-6 w-full max-w-sm py-5 rounded-3xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 text-2xl font-black shadow-2xl shadow-orange-500/30 active:scale-[0.97] transition-transform flex items-center justify-center gap-3">
               <Square size={26} fill="currentColor" /> Done
             </button>
@@ -503,6 +544,40 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
       {editIdx !== null && s.climbs[editIdx] && <ClimbEditor climb={s.climbs[editIdx]} index={editIdx} grades={grades} fallbackType={s.sessionType} projectNames={projectNames}
         onChange={patch => updateClimb(editIdx, patch)} onDelete={() => deleteClimb(editIdx)} onClose={() => setEditIdx(null)} />}
 
+      {timeSheet && (
+        <div className="fixed inset-0 z-[96] bg-slate-950/80 backdrop-blur flex items-end sm:items-center justify-center" onClick={() => setTimeSheet(null)}>
+          <div className="w-full max-w-sm rounded-t-3xl sm:rounded-3xl bg-slate-900 border border-slate-700 p-5" style={{ paddingBottom: "calc(1.25rem + env(safe-area-inset-bottom))" }} onClick={e => e.stopPropagation()}>
+            {timeSheet === "session" ? <>
+              <div className="text-lg font-bold">Forgot to start on time?</div>
+              <div className="text-sm text-slate-400 mt-1">Move the session start back to when you started. A guess is fine.</div>
+              <div className="flex items-center justify-between mt-4">
+                <span className="text-sm text-slate-400">Started at</span>
+                <input type="time" value={new Date(s.startedAt).toTimeString().slice(0, 5)} onChange={e => setSessionStartClock(e.target.value)}
+                  className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 font-mono text-lg text-white focus:outline-none" />
+              </div>
+              <div className="grid grid-cols-4 gap-2 mt-3">
+                {[[-15, "−15m"], [-5, "−5m"], [-1, "−1m"], [1, "+1m"]].map(([m, l]) => (
+                  <button key={l} onClick={() => shiftSessionStart(m * 60000)} className="py-3 rounded-xl bg-slate-800 font-bold active:scale-95">{l}</button>
+                ))}
+              </div>
+              <div className="text-center font-mono text-2xl font-black mt-4">{fmtClock(sessionSec)}</div>
+              <div className="text-center text-[11px] text-slate-500">session time so far</div>
+            </> : <>
+              <div className="text-lg font-bold">Started the climb late?</div>
+              <div className="text-sm text-slate-400 mt-1">Add the time you were already climbing. It comes out of the rest before it.</div>
+              <div className="grid grid-cols-4 gap-2 mt-4">
+                {[[-10, "−10s"], [10, "+10s"], [30, "+30s"], [60, "+1m"]].map(([sec, l]) => (
+                  <button key={l} onClick={() => shiftClimbStart(-sec * 1000)} className="py-3 rounded-xl bg-slate-800 font-bold active:scale-95">{l}</button>
+                ))}
+              </div>
+              <div className="text-center font-mono text-3xl font-black mt-4 text-emerald-300">{fmtClock(climbSec)}</div>
+              <div className="text-center text-[11px] text-slate-500">on the wall</div>
+            </>}
+            <button onClick={() => setTimeSheet(null)} className="w-full mt-5 py-3.5 rounded-2xl bg-sky-400 text-slate-950 font-bold">Done</button>
+          </div>
+        </div>
+      )}
+
       {confirmEnd && (
         <div className="fixed inset-0 z-[96] bg-slate-950/80 backdrop-blur flex items-end sm:items-center justify-center p-4" onClick={() => setConfirmEnd(false)}>
           <div className="w-full max-w-sm rounded-3xl bg-slate-900 border border-slate-700 p-5" onClick={e => e.stopPropagation()}>
@@ -549,7 +624,7 @@ function NameRow({ draft, setDraft, open, onOpen, projectNames }) {
 // Moves: drag the slider, tap −/+, or type a number.
 function MovesPicker({ label, value, onChange }) {
   const n = Number(value) || 0;
-  const max = Math.max(30, Math.ceil((n + 5) / 10) * 10);
+  const max = n <= 100 ? 100 : Math.ceil(n / 50) * 50;
   return (
     <div className="mt-4">
       <div className="flex items-center gap-3">
@@ -581,6 +656,12 @@ function ClimbEditor({ climb, index, grades, fallbackType, projectNames, onChang
         <div className="text-[10px] uppercase tracking-wider text-slate-500 mt-2 mb-1">Climbing type</div>
         <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
           {LIVE_SESSION_TYPES.map(t => <Chip key={t.type} active={type === t.type} onClick={() => onChange({ sessionType: t.type })}>{t.short}</Chip>)}
+        </div>
+        <div className="mt-3 flex items-center gap-2">
+          <span className="text-[10px] uppercase tracking-wider text-slate-500 flex-1">Time on wall</span>
+          <button onClick={() => onChange({ end: Math.max(climb.start + 1000, climb.end - 10000) })} className="px-3 h-10 rounded-full bg-slate-800 text-sm font-bold">−10s</button>
+          <span className="w-16 text-center font-mono text-lg font-bold">{fmtClock((climb.end - climb.start) / 1000)}</span>
+          <button onClick={() => onChange({ end: climb.end + 10000 })} className="px-3 h-10 rounded-full bg-slate-800 text-sm font-bold">+10s</button>
         </div>
         <GradePicker list={list} value={climb.grade} onChange={g => onChange({ grade: g })} />
         <div className="grid grid-cols-2 gap-2 mt-4">
@@ -674,7 +755,23 @@ function Delta({ cur, prev, fmt = v => v, betterUp = true, unit = "" }) {
   return <span className={`text-[11px] font-semibold ${good ? "text-emerald-400" : "text-amber-400"}`}>{d > 0 ? "▲" : "▼"} {fmt(Math.abs(d))}{unit} vs last</span>;
 }
 
-function SummaryScreen({ s, sum, last, grades, setRPE, onEditClimb, onSave, onResume, confirmDiscard, setConfirmDiscard, onDiscard }) {
+// Edit a finished session's total time, in minutes.
+function TotalTimeEdit({ totalSec, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [val, setVal] = useState("");
+  if (!open) return <button onClick={() => { setVal(String(Math.round(totalSec / 60))); setOpen(true); }} className="text-[11px] text-sky-400 font-semibold">Edit time</button>;
+  const commit = () => { const m = parseFloat(val); if (m > 0) onChange(Math.round(m * 60)); setOpen(false); };
+  return (
+    <span className="inline-flex items-center gap-1">
+      <input autoFocus value={val} inputMode="decimal" onChange={e => setVal(e.target.value.replace(/[^\d.]/g, "").slice(0, 5))} onKeyDown={e => e.key === "Enter" && commit()}
+        className="w-16 bg-slate-800 border border-slate-600 rounded-lg px-2 py-1 font-mono text-sm text-right focus:outline-none" />
+      <span className="text-xs text-slate-400">min</span>
+      <button onClick={commit} className="px-2 py-1 rounded-lg bg-sky-400 text-slate-950 text-xs font-bold">OK</button>
+    </span>
+  );
+}
+
+function SummaryScreen({ s, sum, last, grades, setRPE, setTotal, onEditClimb, onSave, onResume, confirmDiscard, setConfirmDiscard, onDiscard }) {
   const rpe = Number(s.sessionRPE) || 0;
   const load = rpe ? sum.totalMin * rpe : null;
   const lastSum = last?.summary || null;
@@ -723,6 +820,7 @@ function SummaryScreen({ s, sum, last, grades, setRPE, onEditClimb, onSave, onRe
               <span className="text-sm text-slate-400">{r.l}</span>
               <span className="text-right">
                 <span className="font-mono font-bold">{r.v}</span>
+                {r.l === "Total time" && <div><TotalTimeEdit totalSec={sum.totalSec} onChange={setTotal} /></div>}
                 {r.prev !== undefined && r.betterUp !== null && <div><Delta cur={r.cur} prev={r.prev} fmt={r.fmt} unit={r.unit} /></div>}
                 {r.betterUp === null && r.prev ? <div className="text-[11px] text-slate-500">last: {fmtClock(r.prev)}</div> : null}
               </span>
@@ -858,13 +956,14 @@ function SavedSessionEditor({ ls, grades, projectNames, onClose, onSave, onDelet
   // copies already in the climb log.
   const [climbs, setClimbs] = useState(() => (ls.climbs || []).map((c, i) => ({ ...c, _orig: i })));
   const [rpe, setRpe] = useState(ls.sessionRPE || "");
+  const [override, setOverride] = useState(ls.durationOverrideSec || null);
   const [editIdx, setEditIdx] = useState(null);
   const [confirmDel, setConfirmDel] = useState(false);
-  const draft = { ...ls, climbs, sessionRPE: rpe };
+  const draft = { ...ls, climbs, sessionRPE: rpe, durationOverrideSec: override };
   const sum = summarizeLiveSession(draft, grades);
   const save = () => {
     const clean = climbs.map(({ _orig, ...c }) => c);
-    const next = { ...ls, climbs: clean, sessionRPE: rpe, summary: summarizeLiveSession({ ...ls, climbs: clean }, grades) };
+    const next = { ...ls, climbs: clean, sessionRPE: rpe, durationOverrideSec: override, summary: summarizeLiveSession({ ...ls, climbs: clean, durationOverrideSec: override }, grades) };
     onSave(next, climbs);
   };
   return (
@@ -876,7 +975,7 @@ function SavedSessionEditor({ ls, grades, projectNames, onClose, onSave, onDelet
           <div className="w-8" />
         </div>
         <div className="mt-2 text-xl font-black">{new Date(ls.startedAt).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })}</div>
-        <div className="text-sm text-slate-400">{Object.keys(sum.typeMin || {}).map(t => LIVE_SESSION_TYPES.find(x => x.type === t)?.short || t).join(" + ")} · {fmtClock(sum.totalSec)}</div>
+        <div className="text-sm text-slate-400 flex items-center gap-2 flex-wrap">{Object.keys(sum.typeMin || {}).map(t => LIVE_SESSION_TYPES.find(x => x.type === t)?.short || t).join(" + ")} · {fmtClock(sum.totalSec)} <TotalTimeEdit totalSec={sum.totalSec} onChange={setOverride} /></div>
         <div className="grid grid-cols-4 gap-2 mt-4">
           {[{ l: "Climbs", v: sum.climbs }, { l: "Sends", v: sum.sends }, { l: "Moves", v: sum.totalMoves || "–" }, { l: "Avg rest", v: sum.avgRestSec ? fmtClock(sum.avgRestSec) : "–" }].map(x => (
             <div key={x.l} className="rounded-2xl bg-slate-900 border border-slate-800 py-2 text-center">

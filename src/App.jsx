@@ -2842,7 +2842,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
     });
     setDailyData(prev => {
       const d = prev[date]; if (!d) return prev;
-      return { ...prev, [date]: { ...d, sessions: (d.sessions || []).map(x => x.liveSessionId === oldLs.id ? { ...x, sessionRPE: String(next.sessionRPE) } : x) } };
+      return { ...prev, [date]: { ...d, sessions: (d.sessions || []).map(x => x.liveSessionId === oldLs.id ? { ...x, sessionRPE: String(next.sessionRPE), sessionDuration: next.summary?.typeMin?.[x.sessionType] != null ? String(next.summary.typeMin[x.sessionType]) : x.sessionDuration } : x) } };
     });
   };
   const deleteLiveSession = (ls) => {
@@ -2874,7 +2874,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
       notes: c.setLabel ? `Set: ${c.setLabel}` : "",
       liveSessionId: ls.id, durationSec: Math.round((c.end - c.start) / 1000),
     }; });
-    const record = { id: ls.id, date, startedAt: ls.startedAt, endedAt: ls.endedAt, sessionType: sum.primaryType || ls.sessionType, typeLog: ls.typeLog || [], pauses: ls.pauses || [], setLabel: ls.setLabel || "", sessionRPE: ls.sessionRPE, climbs: ls.climbs, rests: ls.rests, summary: sum };
+    const record = { id: ls.id, date, startedAt: ls.startedAt, endedAt: ls.endedAt, sessionType: sum.primaryType || ls.sessionType, typeLog: ls.typeLog || [], pauses: ls.pauses || [], durationOverrideSec: ls.durationOverrideSec || null, setLabel: ls.setLabel || "", sessionRPE: ls.sessionRPE, climbs: ls.climbs, rests: ls.rests, summary: sum };
     setClimbData(prev => {
       const cur = prev[date] || emptyDC();
       return { ...prev, [date]: { ...cur, climbs: [...(cur.climbs || []), ...mappedClimbs], liveSessions: [...(cur.liveSessions || []), record] } };
