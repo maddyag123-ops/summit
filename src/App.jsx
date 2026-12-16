@@ -1100,6 +1100,7 @@ export default function ClimbingTracker() {
   const [coachViewUser, setCoachViewUser] = useState(null); // null | { id, username }
   const [coachData, setCoachData] = useState(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isFullAdmin, setIsFullAdmin] = useState(false);
   const [authReady, setAuthReady] = useState(false);
 
   // Listen to Supabase auth state changes
@@ -1107,8 +1108,13 @@ export default function ClimbingTracker() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
       if (session?.user) {
         const uid = session.user.id;
-        const adminFlag = session.user.user_metadata?.isAdmin === true;
+        // Coach tab access comes from the database (admins / coach_access tables),
+        // not user_metadata, which any user can edit for themselves.
+        // Falls back to the old flag if the coach_role function isn't installed yet.
+        const { data: role, error: roleErr } = await supabase.rpc('coach_role');
+        const adminFlag = roleErr ? session.user.user_metadata?.isAdmin === true : !!role;
         setIsAdmin(adminFlag);
+        setIsFullAdmin(roleErr ? adminFlag : role === 'admin');
         setAuthReady(true);
         // Supabase re-fires this callback (SIGNED_IN / TOKEN_REFRESHED) whenever the
         // tab regains focus. If this user's data is already loaded, treat it as a
@@ -2184,7 +2190,7 @@ export default function ClimbingTracker() {
         {tab === "plan" && (
           <div className="flex items-center justify-center h-40 text-slate-600 text-sm">Block system coming soon</div>
         )}
-        {tab === "coach" && isAdmin && <CoachView {...{ coachUsers, currentUser: displayName, loadUserData, coachViewUser, setCoachViewUser, coachData, setCoachData, isAdmin }} />}
+        {tab === "coach" && isAdmin && <CoachView {...{ coachUsers, currentUser: displayName, loadUserData, coachViewUser, setCoachViewUser, coachData, setCoachData, isAdmin: isFullAdmin }} />}
         {tab === "coach" && !isAdmin && <div className="flex items-center justify-center h-40 text-slate-600 text-sm">Coach access required</div>}
       </main>
       <nav className="fixed bottom-0 left-0 right-0 bg-slate-950/95 backdrop-blur-xl border-t border-slate-800/50 z-50">
