@@ -1,0 +1,105 @@
+// Admin-only research export: every athlete's data as tidy CSVs in one zip.
+// Read-only: it only SELECTs. Row-level security decides what comes back, so a
+// non-admin running this would only get their own rows.
+import { zipSync, strToU8 } from "fflate";
+import { supabase } from "./supabase";
+
+const TABLES = ["athlete_data", "daily_logs", "climb_logs", "assessments", "injury_logs"];
+// Fields dropped in anonymised mode: direct identifiers and free text that may name people or places.
+const IDENTIFYING = new Set(["username", "dob", "notes", "name", "email", "conditions"]);
+
+const csvCell = (v) => {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "object") v = JSON.stringify(v);
+  const s = String(v);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+function toCSV(rows) {
+  if (!rows.length) return "";
+  const cols = [];
+  rows.forEach(r => Object.keys(r).forEach(k => { if (!cols.includes(k)) cols.push(k); }));
+  return [cols.join(","), ...rows.map(r => cols.map(c => csvCell(r[c])).join(","))].join("\n");
+}
+const scrub = (obj, anon) => {
+  if (!anon) return obj;
+  const out = {};
+  Object.entries(obj || {}).forEach(([k, v]) => { if (!IDENTIFYING.has(k)) out[k] = v; });
+  return out;
+};
+
+export async function exportAllAthletes({ anonymise }) {
+  const [{ data: profiles, error: pErr }, ...results] = await Promise.all([
+    supabase.from("profiles").select("id, username"),
+    ...TABLES.map(t => supabase.from(t).select("user_id, data")),
+  ]);
+  const firstErr = pErr || results.find(r => r.error)?.error;
+  if (firstErr) throw new Error(firstErr.message);
+  const byTable = Object.fromEntries(TABLES.map((t, i) => [t, results[i].data || []]));
+
+  // Stable IDs: users sorted by id get athlete_01, athlete_02...
+  const ids = [...new Set([...(profiles || []).map(p => p.id), ...TABLES.flatMap(t => byTable[t].map(r => r.user_id))])].sort();
+  const names = Object.fromEntries((profiles || []).map(p => [p.id, p.username]));
+  const who = (uid) => anonymise
+    ? { athlete: `athlete_${String(ids.indexOf(uid) + 1).padStart(2, "0")}` }
+    : { athlete: names[uid] || uid, user_id: uid };
+
+  const athletes = [], daily = [], sessions = [], climbs = [], liveSessions = [], assessments = [], injuries = [];
+
+  byTable.athlete_data.forEach(({ user_id, data }) => {
+    const p = { ...(data || {}) };
+    if (anonymise && p.dob && !p.age) { const y = new Date(p.dob).getFullYear(); if (y) p.age = new Date().getFullYear() - y; }
+    delete p.nudgeState; delete p.deloadWeeks; delete p.gapDecayRanges;
+    athletes.push({ ...who(user_id), ...scrub(p, anonymise) });
+  });
+  byTable.daily_logs.forEach(({ user_id, data }) => {
+    Object.entries(data || {}).sort().forEach(([date, d]) => {
+      const { sessions: ss = [], ...rest } = d || {};
+      daily.push({ ...who(user_id), date, ...scrub(rest, anonymise) });
+      (ss || []).forEach((s, i) => sessions.push({ ...who(user_id), date, session_no: i + 1, ...scrub(s, anonymise) }));
+    });
+  });
+  byTable.climb_logs.forEach(({ user_id, data }) => {
+    Object.entries(data || {}).sort().forEach(([date, d]) => {
+      (d?.climbs || []).forEach((c, i) => climbs.push({ ...who(user_id), date, climb_no: i + 1, ...scrub(c, anonymise) }));
+      (d?.liveSessions || []).forEach(ls => {
+        const sm = ls.summary || {};
+        liveSessions.push({ ...who(user_id), date, session_id: ls.id, session_type: ls.sessionType, set_label: ls.setLabel, session_rpe: ls.sessionRPE,
+          total_min: sm.totalMin, climbing_min: sm.climbSec != null ? Math.round(sm.climbSec / 6) / 10 : "", climbs: sm.climbs, sends: sm.sends,
+          send_rate: sm.sendRate, avg_rest_sec: sm.avgRestSec != null ? Math.round(sm.avgRestSec) : "", total_moves: sm.totalMoves, hardest_send: sm.hardestSend, minutes_by_type: sm.typeMin });
+      });
+    });
+  });
+  byTable.assessments.forEach(({ user_id, data }) => (Array.isArray(data) ? data : []).forEach(a => assessments.push({ ...who(user_id), ...scrub(a, anonymise) })));
+  byTable.injury_logs.forEach(({ user_id, data }) => (Array.isArray(data) ? data : []).forEach(e => {
+    const { site, ...rest } = e || {};
+    injuries.push({ ...who(user_id), ...scrub(rest, anonymise),
+      site_region: site?.region || "", site_side: site?.side || "", site_finger: site?.finger || "", site_structure: site?.structure || "", site_other: anonymise ? "" : (site?.other || "") });
+  }));
+
+  const stamp = new Date().toISOString().slice(0, 10);
+  const files = {
+    "README.txt": strToU8(
+`Summit research export, ${stamp}. ${anonymise ? "Anonymised: usernames, user IDs, dates of birth and free-text notes removed; athletes labelled athlete_01... (labels are stable between exports while the set of users stays the same)." : "Identified: includes usernames and user IDs."}
+athletes.csv      one row per athlete (profile)
+daily.csv         one row per athlete per day (wellness, force markers, day totals)
+sessions.csv      one row per logged training session (type, minutes, RPE)
+climbs.csv        one row per logged climb
+live_sessions.csv one row per live-tracked session (summary stats)
+assessments.csv   one row per assessment
+injuries.csv      one row per injury log entry
+Wellness items are stored high = good (soreness and stress included).`),
+    "athletes.csv": strToU8(toCSV(athletes)),
+    "daily.csv": strToU8(toCSV(daily)),
+    "sessions.csv": strToU8(toCSV(sessions)),
+    "climbs.csv": strToU8(toCSV(climbs)),
+    "live_sessions.csv": strToU8(toCSV(liveSessions)),
+    "assessments.csv": strToU8(toCSV(assessments)),
+    "injuries.csv": strToU8(toCSV(injuries)),
+  };
+  const blob = new Blob([zipSync(files)], { type: "application/zip" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = `summit-research-${anonymise ? "anon" : "identified"}-${stamp}.zip`; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return { athletes: ids.length, days: daily.length, climbs: climbs.length };
+}

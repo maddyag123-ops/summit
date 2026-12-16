@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, BarChart, Bar, Cell, ComposedChart, Area } from "recharts";
 import { Activity, ChevronLeft, ChevronRight, Plus, Trash2, TrendingUp, AlertTriangle, CheckCircle, MinusCircle, Heart, BarChart3, Mountain, Settings, X, ChevronDown, ChevronUp, Check, Download, Upload, Loader, Users, Calendar } from "lucide-react";
 import { supabase } from './supabase';
+import { exportAllAthletes } from './exportData';
 import { LiveSessionScreen, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions } from './LiveSession';
 
 // ─── Supabase Storage Layer ───
@@ -4084,6 +4085,13 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
 // ─── COACH VIEW ───
 function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCoachViewUser, coachData, setCoachData, isAdmin }) {
   const [loadingUser, setLoadingUser] = useState(false);
+  const [anonExport, setAnonExport] = useState(true);
+  const [exportMsg, setExportMsg] = useState("");
+  const runExport = async () => {
+    setExportMsg("Preparing…");
+    try { const r = await exportAllAthletes({ anonymise: anonExport }); setExportMsg(`Downloaded: ${r.athletes} athletes, ${r.days} days, ${r.climbs} climbs`); }
+    catch (e) { setExportMsg(`Export failed: ${e.message}`); }
+  };
 
   // user: { id, username }
   const drillDown = async (user) => {
@@ -4104,6 +4112,22 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
             <span className="px-2 py-0.5 bg-violet-500/20 text-violet-400 border border-violet-500/30 rounded-full text-[10px] font-semibold">Admin</span>
           )}
         </div>
+        {isAdmin && (
+          <div className="bg-slate-800/40 border border-slate-700/30 rounded-2xl p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-slate-200">Export all athletes</div>
+                <div className="text-[10px] text-slate-500">CSV files in a zip, for analysis. Read-only.</div>
+              </div>
+              <button onClick={runExport} className="px-3 py-2 bg-sky-500/15 border border-sky-500/30 rounded-lg text-xs text-sky-300 font-semibold flex items-center gap-1"><Download size={12} />Export</button>
+            </div>
+            <div className="flex gap-1 mt-2 bg-slate-900/50 rounded-lg p-0.5">
+              <button onClick={() => setAnonExport(true)} className={`flex-1 py-1.5 rounded-md text-[11px] font-semibold ${anonExport ? "bg-slate-700 text-white" : "text-slate-500"}`}>Anonymised</button>
+              <button onClick={() => setAnonExport(false)} className={`flex-1 py-1.5 rounded-md text-[11px] font-semibold ${!anonExport ? "bg-slate-700 text-white" : "text-slate-500"}`}>With usernames</button>
+            </div>
+            {exportMsg && <div className="text-[11px] text-slate-400 mt-2">{exportMsg}</div>}
+          </div>
+        )}
         <p className="text-xs text-slate-500">{coachUsers.length} athlete{coachUsers.length !== 1 ? "s" : ""} registered</p>
         {coachUsers.length === 0 && <Card><div className="text-center text-slate-500 py-8 text-sm">No athletes yet. Athletes will appear here once they sign up and start logging.</div></Card>}
         {coachUsers.map(user => (
