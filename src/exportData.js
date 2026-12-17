@@ -27,7 +27,8 @@ const scrub = (obj, anon) => {
   return out;
 };
 
-export async function exportAllAthletes({ anonymise }) {
+// userIds: optional list to export only some athletes (labels stay the same as in a full export).
+export async function exportAllAthletes({ anonymise, userIds = null, label = "" }) {
   const [{ data: profiles, error: pErr }, ...results] = await Promise.all([
     supabase.from("profiles").select("id, username"),
     ...TABLES.map(t => supabase.from(t).select("user_id, data")),
@@ -35,6 +36,8 @@ export async function exportAllAthletes({ anonymise }) {
   const firstErr = pErr || results.find(r => r.error)?.error;
   if (firstErr) throw new Error(firstErr.message);
   const byTable = Object.fromEntries(TABLES.map((t, i) => [t, results[i].data || []]));
+  // Labels are assigned over everyone first, so athlete_03 means the same person in either export.
+  const keep = userIds ? new Set(userIds) : null;
 
   // Stable IDs: users sorted by id get athlete_01, athlete_02...
   const ids = [...new Set([...(profiles || []).map(p => p.id), ...TABLES.flatMap(t => byTable[t].map(r => r.user_id))])].sort();
@@ -42,6 +45,8 @@ export async function exportAllAthletes({ anonymise }) {
   const who = (uid) => anonymise
     ? { athlete: `athlete_${String(ids.indexOf(uid) + 1).padStart(2, "0")}` }
     : { athlete: names[uid] || uid, user_id: uid };
+
+  if (keep) TABLES.forEach(t => { byTable[t] = byTable[t].filter(r => keep.has(r.user_id)); });
 
   const athletes = [], daily = [], sessions = [], climbs = [], liveSessions = [], assessments = [], injuries = [];
 
@@ -99,7 +104,7 @@ Wellness items are stored high = good (soreness and stress included).`),
   const blob = new Blob([zipSync(files)], { type: "application/zip" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url; a.download = `summit-research-${anonymise ? "anon" : "identified"}-${stamp}.zip`; a.click();
+  a.href = url; a.download = `summit-${label ? `${anonymise ? "athlete" : label.replace(/[^\w-]/g, "")}-` : "research-"}${anonymise ? "anon" : "identified"}-${stamp}.zip`; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
-  return { athletes: ids.length, days: daily.length, climbs: climbs.length };
+  return { athletes: keep ? keep.size : ids.length, days: daily.length, climbs: climbs.length };
 }

@@ -4083,6 +4083,75 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
 }
 
 // ─── COACH VIEW ───
+// Admin-only: choose which coach can see which athlete (read-only access).
+function ManageCoachAccess({ users }) {
+  const [open, setOpen] = useState(false);
+  const [grants, setGrants] = useState([]);
+  const [coach, setCoach] = useState("");
+  const [athlete, setAthlete] = useState("");
+  const [msg, setMsg] = useState("");
+  const [confirmKey, setConfirmKey] = useState(null);
+  const name = (id) => users.find(u => u.id === id)?.username || id.slice(0, 8);
+  const load = async () => {
+    const { data, error } = await supabase.from("coach_access").select("coach_id, athlete_id, granted_at").order("granted_at");
+    if (error) { setMsg(`Couldn't load access list: ${error.message}`); return; }
+    setGrants(data || []);
+  };
+  useEffect(() => { if (open) load(); }, [open]);
+  const add = async () => {
+    if (!coach || !athlete || coach === athlete) return;
+    const { error } = await supabase.from("coach_access").insert({ coach_id: coach, athlete_id: athlete });
+    setMsg(error ? (error.code === "23505" ? "That coach already has access to that athlete." : `Couldn't add: ${error.message}`) : `${name(coach)} can now see ${name(athlete)}'s data.`);
+    setAthlete(""); load();
+  };
+  const remove = async (g) => {
+    const { error } = await supabase.from("coach_access").delete().eq("coach_id", g.coach_id).eq("athlete_id", g.athlete_id);
+    setMsg(error ? `Couldn't remove: ${error.message}` : `Removed ${name(g.coach_id)}'s access to ${name(g.athlete_id)}.`);
+    setConfirmKey(null); load();
+  };
+  const sel = "w-full bg-slate-900/80 border border-slate-700 rounded-lg px-2 py-2 text-xs text-slate-200 focus:outline-none focus:border-sky-500";
+  return (
+    <div className="bg-slate-800/40 border border-slate-700/30 rounded-2xl p-3">
+      <button onClick={() => setOpen(v => !v)} className="w-full flex items-center justify-between">
+        <div className="text-left">
+          <div className="text-xs font-semibold text-slate-200">Manage coach access</div>
+          <div className="text-[10px] text-slate-500">Let a coach see specific athletes. Read-only.</div>
+        </div>
+        {open ? <ChevronUp size={16} className="text-slate-500" /> : <ChevronDown size={16} className="text-slate-500" />}
+      </button>
+      {open && (
+        <div className="mt-3 space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <select value={coach} onChange={e => setCoach(e.target.value)} className={sel}>
+              <option value="">Coach…</option>
+              {users.map(u => <option key={u.id} value={u.id}>{u.username}</option>)}
+            </select>
+            <select value={athlete} onChange={e => setAthlete(e.target.value)} className={sel}>
+              <option value="">Can see athlete…</option>
+              {users.filter(u => u.id !== coach).map(u => <option key={u.id} value={u.id}>{u.username}</option>)}
+            </select>
+          </div>
+          <button onClick={add} disabled={!coach || !athlete} className="w-full py-2 rounded-lg bg-sky-500/15 border border-sky-500/30 text-xs text-sky-300 font-semibold disabled:opacity-40">Give access</button>
+          {msg && <div className="text-[11px] text-slate-400">{msg}</div>}
+          <div className="text-[10px] text-slate-500 uppercase tracking-wider pt-1">Current access</div>
+          {grants.length === 0 && <div className="text-[11px] text-slate-600">No coaches have access yet. Only you can see other athletes.</div>}
+          {grants.map(g => {
+            const key = g.coach_id + g.athlete_id;
+            return (
+              <div key={key} className="flex items-center justify-between bg-slate-900/50 rounded-lg px-2.5 py-2">
+                <span className="text-xs text-slate-300"><b>{name(g.coach_id)}</b> → {name(g.athlete_id)}</span>
+                {confirmKey === key
+                  ? <span className="flex gap-1"><button onClick={() => setConfirmKey(null)} className="px-2 py-1 rounded bg-slate-700 text-[11px]">Keep</button><button onClick={() => remove(g)} className="px-2 py-1 rounded bg-red-500 text-white text-[11px] font-semibold">Remove</button></span>
+                  : <button onClick={() => setConfirmKey(key)} className="text-[11px] text-red-300">Remove</button>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCoachViewUser, coachData, setCoachData, isAdmin }) {
   const [loadingUser, setLoadingUser] = useState(false);
   const [anonExport, setAnonExport] = useState(true);
@@ -4090,6 +4159,11 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
   const runExport = async () => {
     setExportMsg("Preparing…");
     try { const r = await exportAllAthletes({ anonymise: anonExport }); setExportMsg(`Downloaded: ${r.athletes} athletes, ${r.days} days, ${r.climbs} climbs`); }
+    catch (e) { setExportMsg(`Export failed: ${e.message}`); }
+  };
+  const runOneExport = async () => {
+    setExportMsg("Preparing…");
+    try { const r = await exportAllAthletes({ anonymise: anonExport, userIds: [coachViewUser.id], label: coachViewUser.username }); setExportMsg(`Downloaded: ${r.days} days, ${r.climbs} climbs`); }
     catch (e) { setExportMsg(`Export failed: ${e.message}`); }
   };
 
@@ -4128,6 +4202,7 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
             {exportMsg && <div className="text-[11px] text-slate-400 mt-2">{exportMsg}</div>}
           </div>
         )}
+        {isAdmin && <ManageCoachAccess users={coachUsers} />}
         <p className="text-xs text-slate-500">{coachUsers.length} athlete{coachUsers.length !== 1 ? "s" : ""} registered</p>
         {coachUsers.length === 0 && <Card><div className="text-center text-slate-500 py-8 text-sm">No athletes yet. Athletes will appear here once they sign up and start logging.</div></Card>}
         {coachUsers.map(user => (
@@ -4187,6 +4262,22 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
         <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500 to-emerald-500 flex items-center justify-center text-white font-bold text-lg">{coachViewUser.username.charAt(0).toUpperCase()}</div>
         <div><h2 className="text-lg font-bold">{coachViewUser.username}</h2><div className="text-xs text-slate-500">{dates.length} days logged · {totalClimbs} climbs · {totalSends} sends</div></div>
       </div>
+      {isAdmin && (
+        <div className="bg-slate-800/40 border border-slate-700/30 rounded-2xl p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-slate-200">Export {coachViewUser.username}'s data</div>
+              <div className="text-[10px] text-slate-500">CSV files in a zip. Read-only.</div>
+            </div>
+            <button onClick={runOneExport} className="px-3 py-2 bg-sky-500/15 border border-sky-500/30 rounded-lg text-xs text-sky-300 font-semibold flex items-center gap-1"><Download size={12} />Export</button>
+          </div>
+          <div className="flex gap-1 mt-2 bg-slate-900/50 rounded-lg p-0.5">
+            <button onClick={() => setAnonExport(true)} className={`flex-1 py-1.5 rounded-md text-[11px] font-semibold ${anonExport ? "bg-slate-700 text-white" : "text-slate-500"}`}>Anonymised</button>
+            <button onClick={() => setAnonExport(false)} className={`flex-1 py-1.5 rounded-md text-[11px] font-semibold ${!anonExport ? "bg-slate-700 text-white" : "text-slate-500"}`}>With username</button>
+          </div>
+          {exportMsg && <div className="text-[11px] text-slate-400 mt-2">{exportMsg}</div>}
+        </div>
+      )}
 
       <div className="grid grid-cols-3 gap-2">
         <Card className="text-center py-3 px-1"><div className="text-[10px] text-slate-500 uppercase">Wellness</div><div className="text-lg font-bold text-emerald-400 font-mono">{lastWellness.length === 6 ? wellnessTotal : "—"}<span className="text-xs text-slate-600">/60</span></div></Card>
