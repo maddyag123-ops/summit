@@ -29,6 +29,23 @@ async function dbSet(table, userId, value, failedTables = []) {
   }
 }
 
+// Save only the dates that changed in a date-keyed log (daily_logs, climb_logs).
+// The server merges them into the stored object (merge_log function), so one
+// edit sends one day instead of the whole history, and two devices editing
+// different days no longer overwrite each other.
+// Returns "ok", "missing" (merge function not installed) or "error".
+async function dbMergeDays(table, prev, next) {
+  const patch = {}; const removed = [];
+  Object.keys(next || {}).forEach(k => { if (!prev || JSON.stringify(prev[k]) !== JSON.stringify(next[k])) patch[k] = next[k]; });
+  Object.keys(prev || {}).forEach(k => { if (!(k in (next || {}))) removed.push(k); });
+  if (!Object.keys(patch).length && !removed.length) return "ok";
+  const { error } = await supabase.rpc('merge_log', { tbl: table, patch, removed });
+  if (!error) return "ok";
+  if (error.code === 'PGRST202' || /merge_log/.test(error.message || '')) return "missing";
+  console.error(`DB merge error (${table}):`, error);
+  return "error";
+}
+
 async function getProfile(userId) {
   const { data } = await supabase.from('profiles').select('username').eq('id', userId).maybeSingle();
   return data?.username ?? null;
@@ -1095,6 +1112,8 @@ export default function ClimbingTracker() {
   const initialized = useRef(false);
   const loadedUidRef = useRef(null); // uid whose data is currently loaded
   const saveTimers = useRef({});
+  // Last version of each date-keyed log known to be on the server, for day-level saves.
+  const lastSavedRef = useRef({});
 
   // Coach View state — coachUsers is { id, username }[]
   const [coachUsers, setCoachUsers] = useState([]);
@@ -1137,7 +1156,7 @@ export default function ClimbingTracker() {
         setDisplayName(null);
         setIsAdmin(false);
         setAuthReady(true);
-        initialized.current = false;
+        initialized.current = false; lastSavedRef.current = {};
         loadedUidRef.current = null;
         setDailyData({});
         setClimbData({});
@@ -1190,6 +1209,7 @@ export default function ClimbingTracker() {
       );
       if (hadStaleData) dbSet('daily_logs', uid, cleanedDaily, failed);
       setClimbData(data.climbs);
+      lastSavedRef.current = { daily: cleanedDaily, climbs: data.climbs };
       setAssessData(data.assess);
       setInjuryData(data.injury);
       setSettings({ instrument: 'Tindeq', unit: 'lbs', ...data.settings });
@@ -1265,7 +1285,14 @@ export default function ClimbingTracker() {
         showStatus("error", "Not saved because this data did not load. Refresh and try again.");
         return;
       }
-      const ok = await dbSet(table, userId, value, failedTablesRef.current);
+      let ok;
+      if (key === "daily" || key === "climbs") {
+        const res = await dbMergeDays(table, lastSavedRef.current[key], value);
+        ok = res === "ok" || (res === "missing" && await dbSet(table, userId, value, failedTablesRef.current));
+        if (ok) lastSavedRef.current[key] = value;
+      } else {
+        ok = await dbSet(table, userId, value, failedTablesRef.current);
+      }
       if (!ok) showStatus("error", "Save failed — check your connection");
     }, 500);
   // eslint-disable-next-line react-hooks/exhaustive-deps
