@@ -3,7 +3,7 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 import { Activity, ChevronLeft, ChevronRight, Plus, Trash2, TrendingUp, AlertTriangle, CheckCircle, MinusCircle, Heart, BarChart3, Mountain, Settings, X, ChevronDown, ChevronUp, Check, Download, Upload, Loader, Users, Calendar } from "lucide-react";
 import { supabase } from './supabase';
 import { exportAllAthletes } from './exportData';
-import { LiveSessionScreen, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions } from './LiveSession';
+import { LiveSessionScreen, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions, readActiveLiveSession, clearActiveLiveSession, isIdle, finishSession, summarizeLiveSession, AUTOSAVED_KEY, IDLE_AUTOSAVE_MIN } from './LiveSession';
 
 // ─── Supabase Storage Layer ───
 async function dbGet(table, userId, fallback) {
@@ -1945,6 +1945,70 @@ export default function ClimbingTracker() {
     setTimeout(() => setDataStatus(null), 3000);
   };
 
+  const [autoSavedNote, setAutoSavedNote] = useState("");
+  const emptyDCApp = () => ({ baselineInstrument: settings.instrument, baselineL: "", baselineR: "", baselineGripL: "", baselineGripR: "", climbs: [] });
+  // Save a finished live session: its climbs go into the climb log, and one
+  // workload session (total minutes × session RPE) goes into that day's sessions.
+  const saveLiveSession = (ls, sum) => {
+    const date = ls.date || todayStr();
+    const mappedClimbs = ls.climbs.map(c => {
+      const type = c.sessionType || ls.sessionType;
+      const isBoulder = type.includes("Bouldering");
+      return {
+      ...emptyClimb(),
+      instrument: settings.instrument,
+      type,
+      route: c.name || "", isProject: !!c.isProject,
+      [isBoulder ? "gradeBoulder" : "gradeSport"]: c.grade || "",
+      sent: !!c.sent, attempts: "1", rpe: c.rpe || "", moves: c.moves || "",
+      notes: c.setLabel ? `Set: ${c.setLabel}` : "",
+      liveSessionId: ls.id, durationSec: Math.round((c.end - c.start) / 1000),
+    }; });
+    const record = { id: ls.id, date, startedAt: ls.startedAt, endedAt: ls.endedAt, sessionType: sum.primaryType || ls.sessionType, typeLog: ls.typeLog || [], pauses: ls.pauses || [], durationOverrideSec: ls.durationOverrideSec || null, setLabel: ls.setLabel || "", sessionRPE: ls.sessionRPE, climbs: ls.climbs, rests: ls.rests, summary: sum };
+    setClimbData(prev => {
+      const cur = prev[date] || emptyDCApp();
+      return { ...prev, [date]: { ...cur, climbs: [...(cur.climbs || []), ...mappedClimbs], liveSessions: [...(cur.liveSessions || []), record] } };
+    });
+    // One workload entry per climbing type used, each with its own share of the
+    // session time in exact minutes (one decimal), all at the session RPE.
+    const typeMin = Object.keys(sum.typeMin || {}).length ? sum.typeMin : { [ls.sessionType]: sum.totalMin };
+    const newSessions = Object.entries(typeMin).map(([type, min]) => {
+      const labels = [...new Set(ls.climbs.filter(c => (c.sessionType || ls.sessionType) === type).map(c => c.setLabel).filter(Boolean))];
+      return { ...emptySession(), sessionType: type, sessionDuration: String(min), sessionRPE: String(ls.sessionRPE), notes: `Live session${labels.length ? ` · ${labels.join(", ")}` : ""}`, liveSessionId: ls.id };
+    });
+    setDailyData(prev => {
+      const d = prev[date] || emptyDay();
+      const sessions = [...(d.sessions || [])];
+      newSessions.forEach(ns => {
+        // Fill an empty placeholder or a Rest entry rather than adding alongside it.
+        const slot = sessions.findIndex(x => (!x.sessionType || x.sessionType === "Rest") && !x.sessionDuration);
+        if (slot >= 0) sessions[slot] = ns; else sessions.push(ns);
+      });
+      return { ...prev, [date]: { ...d, sessions } };
+    });
+  };
+
+  // A live session left running with no activity (or a finished one never saved)
+  // is saved automatically once data has loaded, and every minute after.
+  useEffect(() => {
+    if (!userId || loading || previewMode) return;
+    const check = () => {
+      if (!initialized.current) return;
+      const a = readActiveLiveSession();
+      if (!a || !isIdle(a)) return;
+      const grades = { boulder: BOULDER_GRADES, sport: SPORT_GRADES };
+      const done = a.phase === "summary" ? a : finishSession(a, grades, { auto: true });
+      saveLiveSession({ ...done, autoSaved: true }, summarizeLiveSession(done, grades));
+      try { localStorage.setItem(AUTOSAVED_KEY, a.id); } catch { /* storage unavailable */ }
+      clearActiveLiveSession();
+      setAutoSavedNote(`Your live session from ${new Date(a.startedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} was saved automatically after ${IDLE_AUTOSAVE_MIN} min with no activity. Rest after your last climb wasn't counted. You can edit it under Saved sessions on the Climb tab.`);
+    };
+    check();
+    const t = setInterval(check, 60000);
+    return () => clearInterval(t);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, loading, previewMode]);
+
   // Export
   const handleExport = async () => {
     const data = { version: 7, user: displayName, exportDate: new Date().toISOString(), daily: dailyData, climbs: climbData, assess: assessData, injury: injuryData, settings };
@@ -2180,6 +2244,12 @@ export default function ClimbingTracker() {
         )}
       </div>}
       <main className="max-w-2xl mx-auto px-4 py-4 pb-24">
+        {autoSavedNote && (
+          <div className="mb-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-3 flex gap-3 items-start">
+            <div className="text-xs text-emerald-200 flex-1">{autoSavedNote}</div>
+            <button onClick={() => setAutoSavedNote("")} className="text-emerald-300 text-xs font-semibold">OK</button>
+          </div>
+        )}
         {showGapPrompt && !previewMode && (
           <div className="mb-4 bg-slate-900 border border-sky-500/30 rounded-2xl p-4 space-y-3">
             <div>
@@ -2208,7 +2278,7 @@ export default function ClimbingTracker() {
           </div>
         )}
         {tab === "today" && <TodayView {...{ selectedDate, setSelectedDate, shiftDate, day, updateDay, wellnessTotal, wellnessCount, readiness, positiveCues, restPattern, loadTrajectory, deloadStatus, sessionLoad, fingerLoad, todayEWMA, settings, dailyData, daySessions, setDailyData, profile, setProfile, datesSorted, assessData, morningMarker30DayAvg }} />}
-        {tab === "climbs" && <ClimbView {...{ selectedDate, setSelectedDate, shiftDate, climbData, setClimbData, settings, dailyData, setDailyData, profile, datesSorted }} />}
+        {tab === "climbs" && <ClimbView {...{ selectedDate, setSelectedDate, shiftDate, climbData, setClimbData, settings, dailyData, setDailyData, profile, datesSorted, saveLiveSession }} />}
         {tab === "assess" && <AssessView {...{ assessData, setAssessData, settings, injuryData, setInjuryData, dailyData, ewmaData, datesSorted }} />}
         {tab === "dashboard" && <>
           {(datesSorted.length < 14 || isAdmin) && (
@@ -2850,7 +2920,7 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
 }
 
 // ─── CLIMB VIEW ───
-function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setClimbData, settings, dailyData, setDailyData, profile, datesSorted }) {
+function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setClimbData, settings, dailyData, setDailyData, profile, datesSorted, saveLiveSession }) {
   const isToday = selectedDate === todayStr();
   const unit = settings.unit || "lbs";
   const emptyDC = () => ({ baselineInstrument: settings.instrument, baselineL: "", baselineR: "", baselineGripL: "", baselineGripR: "", climbs: [] });
@@ -2904,46 +2974,6 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
     });
   };
 
-  // Save a finished live session: its climbs go into the climb log, and one
-  // workload session (total minutes × session RPE) goes into that day's sessions.
-  const saveLiveSession = (ls, sum) => {
-    const date = ls.date || todayStr();
-    const mappedClimbs = ls.climbs.map(c => {
-      const type = c.sessionType || ls.sessionType;
-      const isBoulder = type.includes("Bouldering");
-      return {
-      ...emptyClimb(),
-      instrument: settings.instrument,
-      type,
-      route: c.name || "", isProject: !!c.isProject,
-      [isBoulder ? "gradeBoulder" : "gradeSport"]: c.grade || "",
-      sent: !!c.sent, attempts: "1", rpe: c.rpe || "", moves: c.moves || "",
-      notes: c.setLabel ? `Set: ${c.setLabel}` : "",
-      liveSessionId: ls.id, durationSec: Math.round((c.end - c.start) / 1000),
-    }; });
-    const record = { id: ls.id, date, startedAt: ls.startedAt, endedAt: ls.endedAt, sessionType: sum.primaryType || ls.sessionType, typeLog: ls.typeLog || [], pauses: ls.pauses || [], durationOverrideSec: ls.durationOverrideSec || null, setLabel: ls.setLabel || "", sessionRPE: ls.sessionRPE, climbs: ls.climbs, rests: ls.rests, summary: sum };
-    setClimbData(prev => {
-      const cur = prev[date] || emptyDC();
-      return { ...prev, [date]: { ...cur, climbs: [...(cur.climbs || []), ...mappedClimbs], liveSessions: [...(cur.liveSessions || []), record] } };
-    });
-    // One workload entry per climbing type used, each with its own share of the
-    // session time in exact minutes (one decimal), all at the session RPE.
-    const typeMin = Object.keys(sum.typeMin || {}).length ? sum.typeMin : { [ls.sessionType]: sum.totalMin };
-    const newSessions = Object.entries(typeMin).map(([type, min]) => {
-      const labels = [...new Set(ls.climbs.filter(c => (c.sessionType || ls.sessionType) === type).map(c => c.setLabel).filter(Boolean))];
-      return { ...emptySession(), sessionType: type, sessionDuration: String(min), sessionRPE: String(ls.sessionRPE), notes: `Live session${labels.length ? ` · ${labels.join(", ")}` : ""}`, liveSessionId: ls.id };
-    });
-    setDailyData(prev => {
-      const d = prev[date] || emptyDay();
-      const sessions = [...(d.sessions || [])];
-      newSessions.forEach(ns => {
-        // Fill an empty placeholder or a Rest entry rather than adding alongside it.
-        const slot = sessions.findIndex(x => (!x.sessionType || x.sessionType === "Rest") && !x.sessionDuration);
-        if (slot >= 0) sessions[slot] = ns; else sessions.push(ns);
-      });
-      return { ...prev, [date]: { ...d, sessions } };
-    });
-  };
 
   const updateDC = (f, v) => {
     setClimbData(prev => {

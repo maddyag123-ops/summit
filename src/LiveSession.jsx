@@ -10,6 +10,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 import { X, Play, Pause, Square, RotateCcw, Check, ChevronDown, ChevronUp, Zap, Flame, Timer } from "lucide-react";
 
 const STORAGE_KEY = "summit_live_session_v1";
+export const AUTOSAVED_KEY = "summit_live_autosaved_id";
 
 export const LIVE_SESSION_TYPES = [
   { type: "Bouldering — Power", short: "Boulder · Power", emoji: "🪨" },
@@ -21,6 +22,7 @@ export const LIVE_SESSION_TYPES = [
 const SET_LABELS = ["Limit", "Volume", "4x4", "Up-down-ups", "Circuit", "30/30", "Projecting", "Warm-up"];
 
 // ── storage ──
+export function clearActiveLiveSession() { writeActive(null); }
 export function readActiveLiveSession() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -109,6 +111,54 @@ export function typeMinutes(s, end) {
 
 const climbKind = (type) => ((type || "").includes("Bouldering") ? "boulder" : "sport");
 
+// ── finishing a session ──
+// Minutes with no activity before a running session is saved automatically.
+export const IDLE_AUTOSAVE_MIN = 45;
+
+// When the user last did something: started, finished a climb, started one, resumed.
+export function lastActivityAt(s) {
+  const t = [s.startedAt];
+  (s.climbs || []).forEach(c => t.push(c.end || c.start));
+  if (s.climbStart) t.push(s.climbStart);
+  if (s.climbEnd) t.push(s.climbEnd);
+  (s.pauses || []).forEach(p => t.push(p.end));
+  return Math.max(...t.filter(Boolean));
+}
+export function isIdle(s, now = Date.now()) {
+  if (!s || !s.startedAt) return false;
+  if (s.phase === "summary") return now - (s.endedAt || now) > IDLE_AUTOSAVE_MIN * 60000;
+  if (s.pausedAt) return now - s.pausedAt > 3 * 3600000; // a long pause: assume they forgot
+  return now - lastActivityAt(s) > IDLE_AUTOSAVE_MIN * 60000;
+}
+
+// Turn a running session into a finished one. Rest after the last climb is not
+// counted: the session ends when the last climb ended. trimmedEnd remembers the
+// original end so the user can add that time back on the summary.
+// auto: true when finishing a forgotten session; an open climb then gets a
+// typical length instead of running until now.
+export function finishSession(p0, grades, { auto = false } = {}) {
+  const t0 = Date.now();
+  const p = p0.pausedAt ? { ...p0, pausedAt: null, pauses: [...(p0.pauses || []), { start: p0.pausedAt, end: t0 }] } : p0;
+  const t = p0.pausedAt || t0;
+  const base = { setLabel: p.setLabel || "", sessionType: p.sessionType, name: (p.draft?.name || "").trim(), isProject: !!p.draft?.isProject };
+  let climbs = p.climbs || [];
+  if (p.phase === "climbing") {
+    let end = t;
+    if (auto) {
+      const durs = climbs.map(c => c.end - c.start).filter(d => d > 0).sort((a, b) => a - b);
+      const typical = durs.length ? durs[Math.floor(durs.length / 2)] : 60000;
+      end = Math.min(t, p.climbStart + typical);
+    }
+    climbs = [...climbs, { ...base, start: p.climbStart, end, grade: p.draft?.grade || "", sent: false, rpe: "", moves: "" }];
+  }
+  if (p.phase === "logging") climbs = [...climbs, { ...base, start: p.climbStart, end: p.climbEnd, grade: p.draft?.grade || "", sent: false, rpe: p.draft?.rpe || "", moves: p.draft?.moves || "" }];
+  const lastClimbEnd = climbs.length ? Math.max(...climbs.map(c => c.end || 0)) : null;
+  const trim = lastClimbEnd && lastClimbEnd < t0 - 1000;
+  const ended = { ...p, climbs, endedAt: trim ? lastClimbEnd : t0, trimmedEnd: trim ? t0 : null, phase: "summary", lastRestStart: null, autoSaved: auto || undefined };
+  const sum = summarizeLiveSession(ended, grades);
+  return { ...ended, sessionRPE: p0.phase === "summary" ? p0.sessionRPE : (sum.avgRpe ? String(Math.round(sum.avgRpe)) : "") };
+}
+
 // Flatten every saved live session out of climbData, oldest first.
 export function allLiveSessions(climbData) {
   const out = [];
@@ -182,6 +232,13 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
 
   // clock tick
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 250); return () => clearInterval(t); }, []);
+  // If the app saved this session automatically while the screen sat open,
+  // close it without writing the old copy back.
+  useEffect(() => {
+    if (!s) return;
+    let flag = null; try { flag = localStorage.getItem(AUTOSAVED_KEY); } catch { /* storage unavailable */ }
+    if (flag && flag === s.id) { setS(null); onClose(); }
+  }, [now]);
 
   // keep the screen awake while a session is running
   useEffect(() => {
@@ -323,19 +380,7 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
   const endSession = () => {
     buzz(50);
     setConfirmEnd(false);
-    setS(p0 => {
-      const t0 = Date.now();
-      // Close an open pause first; a climb paused mid-way ends where it was paused.
-      const p = p0.pausedAt ? { ...p0, pausedAt: null, pauses: [...(p0.pauses || []), { start: p0.pausedAt, end: t0 }] } : p0;
-      const t = p0.pausedAt || t0;
-      // A climb still in progress counts as finished now, logged as not sent.
-      let climbs = p.climbs;
-      if (p.phase === "climbing") climbs = [...climbs, { start: p.climbStart, end: t, grade: p.draft.grade, sent: false, rpe: "", moves: "", setLabel: p.setLabel || "", sessionType: p.sessionType, name: (p.draft.name || "").trim(), isProject: !!p.draft.isProject }];
-      if (p.phase === "logging") climbs = [...climbs, { start: p.climbStart, end: p.climbEnd, grade: p.draft.grade, sent: false, rpe: p.draft.rpe, moves: p.draft.moves, setLabel: p.setLabel || "", sessionType: p.sessionType, name: (p.draft.name || "").trim(), isProject: !!p.draft.isProject }];
-      const ended = { ...p, climbs, endedAt: t0, phase: "summary", lastRestStart: null };
-      const sum = summarizeLiveSession(ended, grades);
-      return { ...ended, sessionRPE: sum.avgRpe ? String(Math.round(sum.avgRpe)) : "" };
-    });
+    setS(p0 => finishSession(p0, grades));
   };
 
   const discard = () => { writeActive(null); setS(null); setConfirmDiscard(false); onClose(); };
@@ -374,7 +419,8 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
       <SummaryScreen s={s} sum={sum} last={lastSameType} grades={grades}
         setRPE={v => setS(p => ({ ...p, sessionRPE: v }))} onEditClimb={setEditIdx}
         setTotal={sec => setS(p => ({ ...p, durationOverrideSec: sec }))}
-        onSave={save} onResume={() => setS(p => ({ ...p, phase: "ready", endedAt: null, durationOverrideSec: null, lastRestStart: p.climbs.length ? Date.now() : null }))}
+        onAddBackRest={() => setS(p => ({ ...p, endedAt: p.trimmedEnd, trimmedEnd: null }))}
+        onSave={save} onResume={() => setS(p => ({ ...p, phase: "ready", endedAt: null, trimmedEnd: null, durationOverrideSec: null, lastRestStart: p.climbs.length ? Date.now() : null }))}
         confirmDiscard={confirmDiscard} setConfirmDiscard={setConfirmDiscard} onDiscard={discard} />
       {editIdx !== null && s.climbs[editIdx] && <ClimbEditor climb={s.climbs[editIdx]} index={editIdx} grades={grades} fallbackType={s.sessionType} projectNames={projectNames}
         onChange={patch => updateClimb(editIdx, patch)} onDelete={() => deleteClimb(editIdx)} onClose={() => setEditIdx(null)} />}
@@ -771,7 +817,7 @@ function TotalTimeEdit({ totalSec, onChange }) {
   );
 }
 
-function SummaryScreen({ s, sum, last, grades, setRPE, setTotal, onEditClimb, onSave, onResume, confirmDiscard, setConfirmDiscard, onDiscard }) {
+function SummaryScreen({ s, sum, last, grades, setRPE, setTotal, onAddBackRest, onEditClimb, onSave, onResume, confirmDiscard, setConfirmDiscard, onDiscard }) {
   const rpe = Number(s.sessionRPE) || 0;
   const load = rpe ? sum.totalMin * rpe : null;
   const lastSum = last?.summary || null;
@@ -808,6 +854,12 @@ function SummaryScreen({ s, sum, last, grades, setRPE, setTotal, onEditClimb, on
           <div className="text-sm text-slate-400 mt-1">{typeEntries.map(([t]) => LIVE_SESSION_TYPES.find(x => x.type === t)?.short || t).join(" + ")}{s.setLabel ? ` · ${s.setLabel}` : ""}</div>
         </div>
 
+        {s.trimmedEnd && (
+          <div className="mt-5 rounded-2xl bg-slate-900/70 border border-slate-800 px-4 py-3 text-sm text-slate-300 flex items-center justify-between gap-3">
+            <span>Rest after your last climb ({fmtClock((s.trimmedEnd - s.endedAt) / 1000)}) isn't counted.</span>
+            <button onClick={onAddBackRest} className="shrink-0 text-sky-300 font-semibold text-xs">Add it back</button>
+          </div>
+        )}
         {highlights.length > 0 && (
           <div className="mt-5 rounded-3xl bg-gradient-to-br from-emerald-500/15 to-sky-500/10 border border-emerald-400/20 p-4 space-y-1.5">
             {highlights.map((h, i) => <div key={i} className="text-sm text-emerald-100 flex gap-2"><span>✨</span><span>{h}</span></div>)}
