@@ -1395,6 +1395,8 @@ export default function ClimbingTracker() {
     const today = new Date(todayStr());
     return Math.round((today - lastLogged) / 86400000);
   }, [datesSorted]);
+  // The "use my last 21 days" option needs at least 21 logged days to draw on.
+  const canUseHistory = datesSorted.length >= BASELINE_DAYS;
   const showGapPrompt = daysSinceLastLog >= 5 &&
     (!profile?.lastGapResolvedDate || profile.lastGapResolvedDate < datesSorted[datesSorted.length - 1]) &&
     !gapPromptDismissed;
@@ -1406,6 +1408,10 @@ export default function ClimbingTracker() {
       lastGapResolvedDate: todayStr(),
       gapBaselineResetUntil: addDays(todayStr(), 14),
       lastGapChoice: choice,
+      // 'history': keep everything from the last 21+ days of logging. Load carries on
+      // without decaying through the break, and the wellness baseline is used straight
+      // away (no 14-day rebuild window).
+      ...(choice === 'history' ? { gapBaselineResetUntil: null } : {}),
       ...(choice === 'rested' ? { gapDecayRanges: [...(p.gapDecayRanges || []), { start: gapStart, end: gapEnd }] } : {}),
     }));
     setGapPromptDismissed(true);
@@ -2130,26 +2136,6 @@ export default function ClimbingTracker() {
           )}
         </div>
       )}
-      {showGapPrompt && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-6">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 max-w-sm w-full space-y-4">
-            <div className="text-slate-100 font-semibold">Welcome back</div>
-            <div className="text-slate-400 text-sm">
-              It's been {daysSinceLastLog} days since your last log. Did you train during this time?
-            </div>
-            <div className="space-y-2">
-              <button onClick={() => resolveGap('trained')}
-                className="w-full py-2.5 bg-sky-500/20 text-sky-300 border border-sky-500/30 rounded-lg text-sm font-semibold">
-                Yes, I trained but forgot to log
-              </button>
-              <button onClick={() => resolveGap('rested')}
-                className="w-full py-2.5 bg-slate-800 text-slate-300 border border-slate-700 rounded-lg text-sm font-semibold">
-                No, I mostly rested
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
       <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
       <header className="sticky top-0 z-50 bg-slate-950/90 backdrop-blur-xl border-b border-slate-800/50">
         <div className="max-w-2xl mx-auto px-4 py-3 flex items-center justify-between">
@@ -2194,6 +2180,33 @@ export default function ClimbingTracker() {
         )}
       </div>}
       <main className="max-w-2xl mx-auto px-4 py-4 pb-24">
+        {showGapPrompt && !previewMode && (
+          <div className="mb-4 bg-slate-900 border border-sky-500/30 rounded-2xl p-4 space-y-3">
+            <div>
+              <div className="text-slate-100 font-semibold">Welcome back</div>
+              <div className="text-slate-400 text-sm mt-0.5">It's been {daysSinceLastLog} days since your last log.</div>
+            </div>
+            {canUseHistory ? <>
+              <button onClick={() => resolveGap('history')}
+                className="w-full py-3 bg-gradient-to-r from-sky-500 to-emerald-500 text-slate-950 rounded-xl text-sm font-bold">
+                Pick up from my last 21 days
+              </button>
+              <div className="text-[11px] text-slate-500 -mt-1">Keeps your load ratio and wellness baseline from your recent logging, so the break doesn't skew either.</div>
+              <button onClick={() => resolveGap('rested')} className="w-full py-2 text-slate-400 text-xs font-semibold">
+                I mostly rested: reset my baseline instead
+              </button>
+            </> : <div className="space-y-2">
+              <button onClick={() => resolveGap('trained')}
+                className="w-full py-2.5 bg-sky-500/20 text-sky-300 border border-sky-500/30 rounded-lg text-sm font-semibold">
+                I trained but forgot to log
+              </button>
+              <button onClick={() => resolveGap('rested')}
+                className="w-full py-2.5 bg-slate-800 text-slate-300 border border-slate-700 rounded-lg text-sm font-semibold">
+                I mostly rested
+              </button>
+            </div>}
+          </div>
+        )}
         {tab === "today" && <TodayView {...{ selectedDate, setSelectedDate, shiftDate, day, updateDay, wellnessTotal, wellnessCount, readiness, positiveCues, restPattern, loadTrajectory, deloadStatus, sessionLoad, fingerLoad, todayEWMA, settings, dailyData, daySessions, setDailyData, profile, setProfile, datesSorted, assessData, morningMarker30DayAvg }} />}
         {tab === "climbs" && <ClimbView {...{ selectedDate, setSelectedDate, shiftDate, climbData, setClimbData, settings, dailyData, setDailyData, profile, datesSorted }} />}
         {tab === "assess" && <AssessView {...{ assessData, setAssessData, settings, injuryData, setInjuryData, dailyData, ewmaData, datesSorted }} />}

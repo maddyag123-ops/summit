@@ -859,11 +859,11 @@ function SummaryScreen({ s, sum, last, grades, setRPE, setTotal, onEditClimb, on
             {load ? <>
               Workload: <span className="font-mono font-bold text-sky-300">{sum.totalMin} min × {rpe} = {Math.round(load * 10) / 10} AU</span>
               {typeEntries.length > 1 && <div className="text-[11px] text-slate-500 mt-1">Split by type: {typeEntries.map(([t, m]) => `${LIVE_SESSION_TYPES.find(x => x.type === t)?.short || t} ${m} min`).join(", ")}</div>}
-            </> : <span className="text-slate-500">Pick a rating to add this session to your workload</span>}
+            </> : <span className="text-slate-500">Optional. Without a rating, the session time is saved but no workload is added. You can rate it later on Today or in Saved sessions.</span>}
           </div>
         </div>
 
-        <button onClick={onSave} disabled={!rpe} className="w-full mt-5 py-5 rounded-3xl bg-gradient-to-r from-sky-400 to-emerald-400 text-slate-950 text-xl font-black shadow-2xl shadow-sky-500/30 disabled:opacity-40 active:scale-[0.97]">
+        <button onClick={onSave} className="w-full mt-5 py-5 rounded-3xl bg-gradient-to-r from-sky-400 to-emerald-400 text-slate-950 text-xl font-black shadow-2xl shadow-sky-500/30 active:scale-[0.97]">
           Save session
         </button>
         <div className="grid grid-cols-2 gap-2 mt-3">
