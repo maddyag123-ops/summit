@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, BarChart, Bar, Cell, ComposedChart, Area } from "recharts";
-import { Activity, ChevronLeft, ChevronRight, Plus, Trash2, TrendingUp, AlertTriangle, CheckCircle, MinusCircle, Heart, BarChart3, Mountain, Settings, X, ChevronDown, ChevronUp, Check, Download, Upload, Loader, Users, Calendar } from "lucide-react";
+import { Activity, Bluetooth, ChevronLeft, ChevronRight, Plus, Trash2, TrendingUp, AlertTriangle, CheckCircle, MinusCircle, Heart, BarChart3, Mountain, Settings, X, ChevronDown, ChevronUp, Check, Download, Upload, Loader, Users, Calendar } from "lucide-react";
 import { supabase } from './supabase';
 import { exportAllAthletes } from './exportData';
+import { TindeqCapture } from './tindeq';
 import { LiveSessionScreen, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions, readActiveLiveSession, clearActiveLiveSession, isIdle, finishSession, summarizeLiveSession, AUTOSAVED_KEY, IDLE_AUTOSAVE_MIN } from './LiveSession';
 
 // ─── Supabase Storage Layer ───
@@ -753,12 +754,32 @@ const Select = ({ label, value, onChange, options, placeholder = "Select...", cl
     </select>
   </div>
 );
-const ForcePair = ({ labelL, labelR, valueL, valueR, onChangeL, onChangeR, step = "0.1" }) => (
-  <div className="grid grid-cols-2 gap-3">
-    <Input label={labelL} value={valueL} onChange={onChangeL} type="number" step={step} />
-    <Input label={labelR} value={valueR} onChange={onChangeR} type="number" step={step} />
-  </div>
-);
+// Left/right force inputs. Tindeq pairs (peak force or RFD) also get a button
+// that reads both hands straight from the Progressor over Bluetooth.
+const ForcePair = ({ labelL, labelR, valueL, valueR, onChangeL, onChangeR, step = "0.1" }) => {
+  const [capturing, setCapturing] = useState(false);
+  const isRFD = /RFD/.test(labelL || "");
+  const isTindeqPeak = /Peak/.test(labelL || "");
+  const unit = (/\((lbs|kg)\)/.exec(labelL || "") || [])[1] || "lbs";
+  return (
+    <div>
+      {(isRFD || isTindeqPeak) && (
+        <div className="flex justify-end -mb-1">
+          <button type="button" onClick={() => setCapturing(true)} className="text-[11px] text-sky-300 font-semibold flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500/10 border border-sky-500/20">
+            <Bluetooth size={11} /> Read from Tindeq
+          </button>
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-3">
+        <Input label={labelL} value={valueL} onChange={onChangeL} type="number" step={step} />
+        <Input label={labelR} value={valueR} onChange={onChangeR} type="number" step={step} />
+      </div>
+      {capturing && <TindeqCapture mode={isRFD ? "rfd" : "force"} unit={unit} title={isRFD ? "Tindeq RFD" : "Tindeq peak force"}
+        onClose={() => setCapturing(false)}
+        onDone={(l, r) => { if (l) onChangeL(l); if (r) onChangeR(r); setCapturing(false); }} />}
+    </div>
+  );
+};
 const StylePicker = ({ selected = [], onChange }) => (
   <div className="flex flex-col gap-1">
     <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Styles (tap to toggle)</label>
