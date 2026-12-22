@@ -8,7 +8,12 @@ import { bluetoothAvailable, connectTindeq, isConnected, startStream, stopStream
 
 const KG2LB = 2.20462;
 // Warm-up builds from easy to firm: each bird's target as a share of max pull.
-export const BIRD_PCTS = [20, 30, 40, 50, 60];
+export const BIRD_LEVELS = {
+  easy:   { label: "Easy",   pcts: [15, 22, 30, 37, 45] },
+  medium: { label: "Medium", pcts: [20, 30, 40, 50, 60] },
+  hard:   { label: "Hard",   pcts: [25, 37, 50, 62, 75] },
+};
+export const BIRD_PCTS = BIRD_LEVELS.medium.pcts;
 const BIRD_NAMES = ["Sparrow", "Kingfisher", "Crow", "Hawk", "Eagle"];
 
 const GAMES = [
@@ -33,7 +38,11 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
     onBack={() => setScreen("list")}
     onSave={(kg, source) => { setProfile(p => ({ ...p, gameMax: { kg, source, date: todayStr() } })); setScreen(game ? "play" : "list"); }} />;
 
-  if (screen === "play" && game) return <GamePlayer game={game} unit={unit} maxKg={max?.kg || 0} bestRFD={profile?.gameBestRFD || {}}
+  const prefs = profile?.gamePrefs || {};
+  const setPrefs = (gameId, patch) => setProfile(p => ({ ...p, gamePrefs: { ...(p.gamePrefs || {}), [gameId]: { ...((p.gamePrefs || {})[gameId] || {}), ...patch } } }));
+  if (screen === "play" && game) return <GamePlayer game={game} unit={unit} maxKg={max?.kg || 0} bestRFD={profile?.gameBestRFD || {}} bestSource={profile?.gameBestRFDSource || {}}
+    prefs={prefs[game.id] || {}} onPrefs={(patch) => setPrefs(game.id, patch)}
+    onSaveBest={(best, source) => setProfile(p => ({ ...p, gameBestRFD: { ...(p.gameBestRFD || {}), ...best }, gameBestRFDSource: { ...(p.gameBestRFDSource || {}), ...source } }))}
     onBack={() => setScreen("list")} onChangeMax={() => setScreen("setup")}
     onResult={(r) => {
       setDailyData(prev => {
@@ -182,15 +191,17 @@ function MaxTest({ unit, onDone, onCancel }) {
 }
 
 // Runs a game page and feeds it targets and live force.
-function GamePlayer({ game, unit, maxKg, bestRFD, onBack, onChangeMax, onResult }) {
+function GamePlayer({ game, unit, maxKg, bestRFD, bestSource, prefs, onPrefs, onSaveBest, onBack, onChangeMax, onResult }) {
+  const level = BIRD_LEVELS[prefs.difficulty] ? prefs.difficulty : "medium";
+  const pcts = BIRD_LEVELS[level].pcts;
   const frame = useRef(null);
   const [live, setLive] = useState(isConnected());
   const [err, setErr] = useState("");
   const [saved, setSaved] = useState(null);
-  const targets = BIRD_PCTS.map(p => Math.round(maxKg * p) / 100);
+  const targets = pcts.map(p => Math.round(maxKg * p) / 100);
   const post = (m) => frame.current?.contentWindow?.postMessage(m, window.location.origin);
   const sendConfig = () => {
-    post({ type: "config", targets, pcts: BIRD_PCTS, unit, maxKg, bestRFD, note: `Targets are ${BIRD_PCTS.join(", ")}% of your max pull (${(unit === "lbs" ? maxKg * KG2LB : maxKg).toFixed(0)} ${unit}).` });
+    post({ type: "config", targets, pcts, unit, maxKg, bestRFD, bestSource, prefs, note: `${BIRD_LEVELS[level].label}: targets are ${pcts.join(", ")}% of your max pull (${(unit === "lbs" ? maxKg * KG2LB : maxKg).toFixed(0)} ${unit}).` });
     post({ type: "source", live: isConnected() });
   };
 
@@ -199,10 +210,18 @@ function GamePlayer({ game, unit, maxKg, bestRFD, onBack, onChangeMax, onResult 
       if (e.origin !== window.location.origin || e.source !== frame.current?.contentWindow) return;
       if (e.data?.type === "ready") sendConfig();
       if (e.data?.type === "result") { onResult(e.data); setSaved(e.data); }
+      // Choices and typed or tested values are saved as soon as they change.
+      if (e.data?.type === "savePrefs") {
+        if (e.data.prefs) onPrefs(e.data.prefs);
+        if (e.data.bestRFD) onSaveBest(e.data.bestRFD, e.data.bestSource || {});
+      }
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
   }, []);
+
+  // Five Birds: re-send targets when the level changes (the game ignores it mid-warm-up).
+  useEffect(() => { if (game.id === "five-birds") sendConfig(); }, [level]);
 
   useEffect(() => {
     if (!live) return;
@@ -229,6 +248,13 @@ function GamePlayer({ game, unit, maxKg, bestRFD, onBack, onChangeMax, onResult 
             : <span className="text-[10px] text-slate-500">No Bluetooth here: simulated</span>}
         </div>
       </div>
+      {game.id === "five-birds" && (
+        <div className="flex gap-1 mx-2 bg-slate-900/50 rounded-lg p-0.5">
+          {Object.entries(BIRD_LEVELS).map(([k, v]) => (
+            <button key={k} onClick={() => onPrefs({ difficulty: k })} className={`flex-1 py-1.5 rounded-md text-[11px] font-semibold ${level === k ? "bg-slate-700 text-white" : "text-slate-500"}`}>{v.label} · {v.pcts[0]}–{v.pcts[4]}%</button>
+          ))}
+        </div>
+      )}
       {err && <p className="text-xs text-red-300 px-2">{err}</p>}
       {saved && <div className="mx-2 text-xs text-emerald-200 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">Saved: {saved.game === "ridge-runner" ? `${saved.cleared}/${saved.total} rocks, fastest pull ${saved.bestRFD} N/s` : `${Math.round(saved.band * 100)}% in band`}{saved.live ? "" : " (simulated)"}.</div>}
       <iframe ref={frame} src={game.src} title={game.name} onLoad={sendConfig}
