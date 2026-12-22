@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, BarChart, Bar, Cell, ComposedChart, Area } from "recharts";
+import { ReferenceLine, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, BarChart, Bar, Cell, ComposedChart, Area } from "recharts";
 import { Activity, Bluetooth, Gamepad2, ChevronLeft, ChevronRight, Plus, Trash2, TrendingUp, AlertTriangle, CheckCircle, MinusCircle, Heart, BarChart3, Mountain, Settings, X, ChevronDown, ChevronUp, Check, Download, Upload, Loader, Users, Calendar } from "lucide-react";
 import { supabase } from './supabase';
 import { exportAllAthletes } from './exportData';
 import { TindeqCapture } from './tindeq';
 import { GamesView } from './GamesView';
+import { dayLoad, withLoad, shiftDay, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText } from './stats';
 import { LiveSessionScreen, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions, readActiveLiveSession, clearActiveLiveSession, isIdle, finishSession, summarizeLiveSession, AUTOSAVED_KEY, IDLE_AUTOSAVE_MIN } from './LiveSession';
 
 // ─── Supabase Storage Layer ───
@@ -49,7 +50,8 @@ async function dbMergeDays(table, prev, next) {
 }
 
 async function getProfile(userId) {
-  const { data } = await supabase.from('profiles').select('username').eq('id', userId).maybeSingle();
+  const { data, error } = await supabase.from('profiles').select('username').eq('id', userId).maybeSingle();
+  if (error) throw error; // a failed lookup is not the same as "no name yet"
   return data?.username ?? null;
 }
 
@@ -89,6 +91,17 @@ async function loadUserData(userId) {
   const failedTables = TABLES.filter((_, i) => results[i].failed);
   return { daily, climbs, assess, injury, settings: sett, profile: prof, failedTables };
 }
+
+// Stop waiting on a request that never answers (weak signal), so it can be retried.
+const LOAD_TIMEOUT_MS = 15000;
+const withTimeout = (promise, ms = LOAD_TIMEOUT_MS) => new Promise((resolve, reject) => {
+  const t = setTimeout(() => reject(new Error("timeout")), ms);
+  Promise.resolve(promise).then(v => { clearTimeout(t); resolve(v); }, e => { clearTimeout(t); reject(e); });
+});
+// Links from Supabase emails put their result in the URL hash. Read it before the client clears it.
+const urlHash = typeof window !== "undefined" ? window.location.hash : "";
+const OPENED_FROM_RESET_LINK = /type=recovery/.test(urlHash);
+const RESET_LINK_FAILED = /error_code=otp_expired|error=access_denied/.test(urlHash);
 
 // ─── Helpers ───
 const lbsToKg = (lbs) => Number((lbs * 0.453592).toFixed(2));
@@ -133,7 +146,7 @@ function computeEWMA(data, dates, gapDecayRanges = []) {
         cursor.setDate(cursor.getDate() + 1);
       }
     }
-    const sessions = data[d]?.sessions || []; const allRest = sessions.length > 0 && sessions.every(s => s.sessionType === 'Rest'); const l = allRest ? 0 : (data[d]?.sessionLoad || 0);
+    const l = dayLoad(data[d]);
     if (first) { a = l * lA; c = l * lC; first = false; } else { a = lA * l + (1 - lA) * a; c = lC * l + (1 - lC) * c; }
     r[d] = { acute: Math.round(a * 10) / 10, chronic: Math.round(c * 10) / 10, ratio: c > 0 ? Math.round(a / c * 100) / 100 : 0 };
     prevDate = d;
@@ -459,7 +472,7 @@ function InjuryBodyMap({ value, onChange }) {
       <div className="flex gap-1 bg-slate-900/60 rounded-lg p-0.5 border border-slate-700/40 w-fit mx-auto">
         {["front", "back"].map(v => (
           <button key={v} type="button" onClick={() => setMapView(v)}
-            className={`px-3 py-1 rounded-md text-[10px] font-semibold capitalize transition-all ${mapView === v ? "bg-sky-500/20 text-sky-300" : "text-slate-500 hover:text-slate-300"}`}>{v}</button>
+            className={`px-3 py-1 rounded-md text-[12px] font-semibold capitalize transition-all ${mapView === v ? "bg-sky-500/20 text-sky-300" : "text-slate-500 hover:text-slate-300"}`}>{v}</button>
         ))}
       </div>
       <svg viewBox="0 0 200 410" className="w-full max-w-[220px] mx-auto block select-none" style={{ touchAction: "manipulation" }}>
@@ -530,7 +543,7 @@ function InjurySiteList({ value, onChange }) {
                 return (
                   <button key={side} type="button"
                     onClick={() => onChange({ region: region.key, side, finger: null, structure: null })}
-                    className={`w-7 h-7 rounded-md text-[10px] font-bold transition-all ${selected ? "bg-sky-500 text-white" : "bg-slate-800 text-slate-500 hover:bg-slate-700"}`}>{side}</button>
+                    className={`w-7 h-7 rounded-md text-[12px] font-bold transition-all ${selected ? "bg-sky-500 text-white" : "bg-slate-800 text-slate-500 hover:bg-slate-700"}`}>{side}</button>
                 );
               })}
               {showBoth && (() => {
@@ -538,7 +551,7 @@ function InjurySiteList({ value, onChange }) {
                 return (
                   <button type="button"
                     onClick={() => onChange({ region: region.key, side: null, finger: null, structure: null })}
-                    className={`px-2 h-7 rounded-md text-[9px] font-bold transition-all ${selected ? "bg-sky-500 text-white" : "bg-slate-800 text-slate-500 hover:bg-slate-700"}`}>Both</button>
+                    className={`px-2 h-7 rounded-md text-[11px] font-bold transition-all ${selected ? "bg-sky-500 text-white" : "bg-slate-800 text-slate-500 hover:bg-slate-700"}`}>Both</button>
                 );
               })()}
             </div>
@@ -580,7 +593,7 @@ function InjuryHandDiagram({ side, finger, onSelectFinger }) {
   const fingerStroke = (key) => (finger === key ? "#0ea5e9" : "#334155");
   return (
     <div className="space-y-1.5">
-      <div className="text-[10px] text-slate-500 text-center">{side === "L" ? "Left hand, palm toward you" : "Right hand, palm toward you"}</div>
+      <div className="text-[12px] text-slate-500 text-center">{side === "L" ? "Left hand, palm toward you" : "Right hand, palm toward you"}</div>
       <svg viewBox="0 0 200 230" className="w-full max-w-[340px] mx-auto block select-none" style={{ touchAction: "manipulation" }}>
         <rect x="45" y="120" width="110" height="95" rx="22" fill="#1e293b" stroke="#334155" strokeWidth="1.5" />
         <g onClick={() => onSelectFinger("thumb")} style={{ cursor: "pointer" }}>
@@ -618,7 +631,7 @@ function TapFinger({ isThumb, structureKey, onSelect, sideLabel, fingerLabel }) 
   const hit = { cursor: "pointer" };
   return (
     <div>
-      <div className="text-[10px] text-slate-500 text-center mb-1">{sideLabel} {fingerLabel}, palm side. Tap where it hurts.</div>
+      <div className="text-[12px] text-slate-500 text-center mb-1">{sideLabel} {fingerLabel}, palm side. Tap where it hurts.</div>
       <svg viewBox="0 0 170 318" className="w-full max-w-[300px] mx-auto block select-none" style={{ touchAction: "manipulation" }}>
         {/* palm edge */}
         <rect x="30" y={J.base - 6} width="110" height="40" rx="14" fill="#16202b" />
@@ -679,11 +692,11 @@ export function InjuryHandPicker({ value, onChange }) {
   return (
     <div className="space-y-3">
       <div>
-        <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-2">Which finger?</div>
+        <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-2">Which finger?</div>
         <div className="grid grid-cols-5 gap-1 mb-2">
           {HAND_FINGERS.map(f => (
             <button key={f.key} type="button" onClick={() => selectFinger(f.key)}
-              className={`min-h-[44px] rounded-lg text-[10px] font-semibold transition-all ${value.finger === f.key ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "bg-slate-900/40 text-slate-400 border border-slate-700/30 hover:border-slate-600"}`}>
+              className={`min-h-[44px] rounded-lg text-[12px] font-semibold transition-all ${value.finger === f.key ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "bg-slate-900/40 text-slate-400 border border-slate-700/30 hover:border-slate-600"}`}>
               {f.label}
             </button>
           ))}
@@ -692,13 +705,13 @@ export function InjuryHandPicker({ value, onChange }) {
       </div>
       {value.finger && (
         <div>
-          <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-2">Which part?</div>
+          <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-2">Which part?</div>
           <TapFinger isThumb={value.finger === "thumb"} structureKey={value.structure} onSelect={selectStructure}
             sideLabel={value.side === "L" ? "Left" : "Right"} fingerLabel={value.finger === "thumb" ? "thumb" : `${HAND_FINGERS.find(f => f.key === value.finger)?.label.toLowerCase()} finger`} />
           <div className="grid grid-cols-3 gap-1 mt-2">
             {structures.map(s => (
               <button key={s.key} type="button" onClick={() => selectStructure(s.key)}
-                className={`min-h-[40px] px-1.5 rounded-lg text-[11px] font-medium transition-all ${value.structure === s.key ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "bg-slate-900/40 text-slate-400 border border-slate-700/30 hover:border-slate-600"}`}>
+                className={`min-h-[40px] px-1.5 rounded-lg text-[12px] font-medium transition-all ${value.structure === s.key ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "bg-slate-900/40 text-slate-400 border border-slate-700/30 hover:border-slate-600"}`}>
                 {s.label.replace(" Ligament", "")}
               </button>
             ))}
@@ -739,19 +752,19 @@ function InjurySitePicker({ value, onChange, children }) {
       <div className="flex gap-1 bg-slate-900/50 rounded-lg p-0.5 border border-slate-700/40">
         {[{ id: "map", label: "Body Map" }, { id: "list", label: "List" }].map(t => (
           <button key={t.id} type="button" onClick={() => setTab(t.id)}
-            className={`flex-1 py-1.5 rounded-md text-[10px] font-semibold transition-all ${tab === t.id ? "bg-slate-700/60 text-white" : "text-slate-500 hover:text-slate-300"}`}>{t.label}</button>
+            className={`flex-1 py-1.5 rounded-md text-[12px] font-semibold transition-all ${tab === t.id ? "bg-slate-700/60 text-white" : "text-slate-500 hover:text-slate-300"}`}>{t.label}</button>
         ))}
       </div>
       {tab === "map" ? <InjuryBodyMap value={value} onChange={onChange} /> : <InjurySiteList value={value} onChange={onChange} />}
       {label && (
         <div className="flex items-center justify-between bg-sky-500/10 border border-sky-500/20 rounded-lg px-3 py-2">
           <span className="text-xs text-sky-300 font-medium">{label}</span>
-          <button type="button" onClick={() => onChange(null)} className="text-[10px] text-slate-500 hover:text-red-400 font-semibold">Clear</button>
+          <button type="button" onClick={() => onChange(null)} className="text-[12px] text-slate-500 hover:text-red-400 font-semibold">Clear</button>
         </div>
       )}
       {isHandWithSide && <InjuryHandPicker value={value} onChange={onChange} />}
       {children}
-      <p className="text-[10px] text-slate-600">Site is self-reported and is not a diagnosis.</p>
+      <p className="text-[12px] text-slate-600">Site is self-reported and is not a diagnosis.</p>
     </div>
   );
 }
@@ -779,21 +792,21 @@ const WALL_ANGLES = ["Slab", "Vertical", "Slight OH", "Steep OH", "Roof"];
 // ─── UI Components ───
 const Badge = ({ children, color = "gray" }) => {
   const c = { green: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30", yellow: "bg-amber-500/20 text-amber-300 border-amber-500/30", red: "bg-red-500/20 text-red-300 border-red-500/30", gray: "bg-slate-600/30 text-slate-400 border-slate-500/30", blue: "bg-sky-500/20 text-sky-300 border-sky-500/30" };
-  return <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${c[color]}`}>{children}</span>;
+  return <span className={`px-2 py-0.5 rounded-full text-[12px] font-bold border ${c[color]}`}>{children}</span>;
 };
 const Card = ({ children, className = "", onClick }) => (
   <div className={`bg-slate-800/60 backdrop-blur-sm border border-slate-700/50 rounded-2xl p-5 ${onClick ? "cursor-pointer hover:border-slate-600 transition-all" : ""} ${className}`} onClick={onClick}>{children}</div>
 );
 const Input = ({ label, value, onChange, onBlur, type = "text", inputMode, placeholder = "", min, max, step, className = "" }) => (
   <div className={`flex flex-col gap-1 ${className}`}>
-    {label && <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">{label}</label>}
+    {label && <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider">{label}</label>}
     <input type={type} inputMode={inputMode} value={value} onChange={e => onChange(e.target.value)} onBlur={onBlur ? e => onBlur(e.target.value) : undefined} placeholder={placeholder} min={min} max={max} step={step}
-      className="bg-slate-900/60 border border-slate-600/50 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-sky-500/50 focus:ring-1 focus:ring-sky-500/30 placeholder-slate-600 transition-all" />
+      className="w-full min-w-0 bg-slate-900/60 border border-slate-600/50 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-sky-500/50 focus:ring-1 focus:ring-sky-500/30 placeholder-slate-600 transition-all" />
   </div>
 );
 const Select = ({ label, value, onChange, options, placeholder = "Select...", className = "" }) => (
   <div className={`flex flex-col gap-1 ${className}`}>
-    {label && <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">{label}</label>}
+    {label && <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider">{label}</label>}
     <select value={value} onChange={e => onChange(e.target.value)}
       className="bg-slate-900/60 border border-slate-600/50 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-sky-500/50 appearance-none transition-all">
       <option value="">{placeholder}</option>
@@ -811,8 +824,8 @@ const ForcePair = ({ labelL, labelR, valueL, valueR, onChangeL, onChangeR, step 
   return (
     <div>
       {(isRFD || isTindeqPeak) && (
-        <div className="flex justify-end -mb-1">
-          <button type="button" onClick={() => setCapturing(true)} className="text-[11px] text-sky-300 font-semibold flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500/10 border border-sky-500/20">
+        <div className="flex justify-end mb-2">
+          <button type="button" onClick={() => setCapturing(true)} className="text-[12px] text-sky-300 font-semibold flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500/10 border border-sky-500/20">
             <Bluetooth size={11} /> Read from Tindeq
           </button>
         </div>
@@ -827,14 +840,30 @@ const ForcePair = ({ labelL, labelR, valueL, valueR, onChangeL, onChangeR, step 
     </div>
   );
 };
+// A one-line card that opens to its full contents. Shows the reading once there is one.
+const Fold = ({ title, hint, value, children }) => {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl">
+      <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open} className="w-full px-5 py-3.5 flex items-center gap-3 text-left">
+        <div className="flex-1 min-w-0">
+          <div className="text-sm font-semibold text-slate-200">{title}</div>
+          <div className={`text-[12px] ${value ? "text-sky-300 font-mono" : "text-slate-500"}`}>{value || hint}</div>
+        </div>
+        {open ? <ChevronUp size={16} className="text-slate-400" /> : <ChevronDown size={16} className="text-slate-400" />}
+      </button>
+      {open && <div className="px-5 pb-5">{children}</div>}
+    </div>
+  );
+};
 const StylePicker = ({ selected = [], onChange }) => (
   <div className="flex flex-col gap-1">
-    <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Styles (tap to toggle)</label>
+    <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider">Styles (tap to toggle)</label>
     <div className="flex flex-wrap gap-1.5">
       {STYLES.map(s => {
         const active = selected.includes(s);
         return <button key={s} onClick={() => onChange(active ? selected.filter(x => x !== s) : [...selected, s])}
-          className={`px-2.5 py-1 rounded-full text-[10px] font-semibold border transition-all ${active ? "bg-sky-500/25 text-sky-300 border-sky-500/40" : "bg-slate-800/60 text-slate-500 border-slate-700/40 hover:border-slate-600"}`}>{s}</button>;
+          className={`px-2.5 py-1 rounded-full text-[12px] font-semibold border transition-all ${active ? "bg-sky-500/25 text-sky-300 border-sky-500/40" : "bg-slate-800/60 text-slate-500 border-slate-700/40 hover:border-slate-600"}`}>{s}</button>;
       })}
     </div>
   </div>
@@ -848,10 +877,10 @@ const WellnessRow = ({ label, value, onChange, lowLabel = "", highLabel = "", di
     <div className="flex gap-[3px]">
       {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(v => (
         <button key={v} onClick={() => onChange(v)}
-          className={`flex-1 h-8 rounded text-[10px] font-bold transition-all ${value === v ? (v <= 3 ? "bg-red-500 text-white shadow-lg shadow-red-500/30" : v <= 5 ? "bg-amber-500 text-white shadow-lg shadow-amber-500/30" : v <= 7 ? "bg-sky-500 text-white shadow-lg shadow-sky-500/30" : "bg-emerald-500 text-white shadow-lg shadow-emerald-500/30") : "bg-slate-800/80 text-slate-600 hover:bg-slate-700 border border-slate-700/40"}`}>{displayReversed ? 11 - v : v}</button>
+          className={`flex-1 h-8 rounded text-[12px] font-bold transition-all ${value === v ? (v <= 3 ? "bg-red-500 text-white shadow-lg shadow-red-500/30" : v <= 5 ? "bg-amber-500 text-white shadow-lg shadow-amber-500/30" : v <= 7 ? "bg-sky-500 text-white shadow-lg shadow-sky-500/30" : "bg-emerald-500 text-white shadow-lg shadow-emerald-500/30") : "bg-slate-800/80 text-slate-600 hover:bg-slate-700 border border-slate-700/40"}`}>{displayReversed ? 11 - v : v}</button>
       ))}
     </div>
-    {(lowLabel || highLabel) && <div className="flex justify-between text-[9px] text-slate-600 px-0.5"><span>{lowLabel}</span><span>{highLabel}</span></div>}
+    {(lowLabel || highLabel) && <div className="flex justify-between text-[11px] text-slate-600 px-0.5"><span>{lowLabel}</span><span>{highLabel}</span></div>}
   </div>
 );
 const SleepSlider = ({ value, onChange }) => {
@@ -859,15 +888,15 @@ const SleepSlider = ({ value, onChange }) => {
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
-        <span className="text-[10px] text-slate-500 uppercase tracking-wider">Sleep Duration</span>
+        <span className="text-[12px] text-slate-500 uppercase tracking-wider">Sleep Duration</span>
         <div className="flex items-center gap-2">
           <span className="text-sm font-bold font-mono text-slate-200">{hrs > 0 ? `${hrs}h` : "—"}</span>
-          <span className={`text-[10px] font-bold font-mono px-1.5 py-0.5 rounded ${score <= 3 ? "bg-red-500/20 text-red-400" : score <= 5 ? "bg-amber-500/20 text-amber-400" : score <= 7 ? "bg-sky-500/20 text-sky-400" : "bg-emerald-500/20 text-emerald-400"}`}>{score > 0 ? `${score}/10` : "—"}</span>
+          <span className={`text-[12px] font-bold font-mono px-1.5 py-0.5 rounded ${score <= 3 ? "bg-red-500/20 text-red-400" : score <= 5 ? "bg-amber-500/20 text-amber-400" : score <= 7 ? "bg-sky-500/20 text-sky-400" : "bg-emerald-500/20 text-emerald-400"}`}>{score > 0 ? `${score}/10` : "—"}</span>
         </div>
       </div>
       <input type="range" min={0} max={12} step={0.25} value={hrs} onChange={e => onChange(e.target.value)}
         className="w-full accent-sky-400 cursor-pointer" />
-      <div className="flex justify-between text-[10px] text-slate-600 mt-0.5">
+      <div className="flex justify-between text-[12px] text-slate-600 mt-0.5">
         <span>0h</span><span>6h</span><span>12h</span>
       </div>
     </div>
@@ -882,14 +911,14 @@ const PainSlider = ({ label, value, onChange, lowLabel = "", highLabel = "" }) =
         style={{ background: `linear-gradient(to right, ${value === 0 ? '#334155' : value <= 3 ? '#22c55e' : value <= 6 ? '#eab308' : '#ef4444'} ${value * 10}%, #334155 ${value * 10}%)` }} />
       <span className={`text-xs font-bold w-5 text-right ${value === 0 ? "text-slate-600" : value <= 3 ? "text-emerald-400" : value <= 6 ? "text-amber-400" : "text-red-400"}`}>{value}</span>
     </div>
-    {(lowLabel || highLabel) && <div className="flex justify-between text-[9px] text-slate-600 pl-[72px]"><span>{lowLabel}</span><span>{highLabel}</span></div>}
+    {(lowLabel || highLabel) && <div className="flex justify-between text-[11px] text-slate-600 pl-[72px]"><span>{lowLabel}</span><span>{highLabel}</span></div>}
   </div>
 );
 const InstrumentToggle = ({ value, onChange }) => (
   <div className="flex gap-1 bg-slate-900/60 rounded-lg p-0.5 border border-slate-700/40">
     {["Tindeq", "Dynamometer"].map(opt => (
       <button key={opt} onClick={() => onChange(opt)}
-        className={`flex-1 py-1.5 px-2 rounded-md text-[10px] font-semibold transition-all ${value === opt ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "text-slate-500 hover:text-slate-300"}`}>{opt}</button>
+        className={`flex-1 py-1.5 px-2 rounded-md text-[12px] font-semibold transition-all ${value === opt ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "text-slate-500 hover:text-slate-300"}`}>{opt}</button>
     ))}
   </div>
 );
@@ -898,18 +927,17 @@ const GripPositionToggle = ({ gripType, intensity, onChangeType, onChangeIntensi
     <div className="flex gap-1 bg-slate-900/60 rounded-lg p-0.5 border border-slate-700/40">
       {["Half Crimp", "Open Hand"].map(opt => (
         <button key={opt} onClick={() => onChangeType(opt)}
-          className={`flex-1 py-1.5 px-1.5 rounded-md text-[10px] font-semibold transition-all ${gripType === opt ? "bg-amber-500/20 text-amber-300 border border-amber-500/30" : "text-slate-500 hover:text-slate-300"}`}>{opt === "Half Crimp" ? "Half Crimp" : "Open Hand"}</button>
+          className={`flex-1 py-1.5 px-1.5 rounded-md text-[12px] font-semibold transition-all ${gripType === opt ? "bg-amber-500/20 text-amber-300 border border-amber-500/30" : "text-slate-500 hover:text-slate-300"}`}>{opt === "Half Crimp" ? "Half Crimp" : "Open Hand"}</button>
       ))}
     </div>
     <div className="flex gap-1 bg-slate-900/60 rounded-lg p-0.5 border border-slate-700/40">
       {["50%", "Try Hard"].map(opt => (
         <button key={opt} onClick={() => onChangeIntensity(opt)}
-          className={`flex-1 py-1.5 px-1.5 rounded-md text-[10px] font-semibold transition-all ${intensity === opt ? "bg-violet-500/20 text-violet-300 border border-violet-500/30" : "text-slate-500 hover:text-slate-300"}`}>{opt}</button>
+          className={`flex-1 py-1.5 px-1.5 rounded-md text-[12px] font-semibold transition-all ${intensity === opt ? "bg-violet-500/20 text-violet-300 border border-violet-500/30" : "text-slate-500 hover:text-slate-300"}`}>{opt}</button>
       ))}
     </div>
   </div>
 );
-const gripAbbr = (type, int) => `${type === "Half Crimp" ? "HC" : "OH"} ${int === "Try Hard" ? "TH" : "50%"}`;
 const gripKey = (type, int) => `${type === "Half Crimp" ? "HC" : "OH"}${int === "Try Hard" ? "TH" : "50"}`;
 const gripFields = (prefix, type, int) => {
   const k = gripKey(type || "Half Crimp", int || "50%");
@@ -917,7 +945,7 @@ const gripFields = (prefix, type, int) => {
 };
 const SentToggle = ({ sent, onChange }) => (
   <div className="flex flex-col gap-1">
-    <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Sent?</label>
+    <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider">Sent?</label>
     <button onClick={() => onChange(!sent)}
       className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-semibold transition-all border ${sent ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-lg shadow-emerald-500/10" : "bg-slate-900/60 text-slate-500 border-slate-600/50 hover:border-slate-500"}`}>
       {sent ? <><Check size={14} /> Sent</> : "Not yet"}
@@ -975,7 +1003,7 @@ function ProfileSetupScreen({ profile, setProfile, settings, userId, onClose, on
     <div className="flex gap-1 bg-slate-900/60 rounded-lg p-0.5 border border-slate-700/40">
       {options.map(opt => (
         <button key={opt} onClick={() => set(field, form[field] === opt ? "" : opt)}
-          className={`flex-1 py-1.5 px-1 rounded-md text-[10px] font-semibold transition-all ${form[field] === opt ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "text-slate-500 hover:text-slate-300"}`}>{opt}</button>
+          className={`flex-1 py-1.5 px-1 rounded-md text-[12px] font-semibold transition-all ${form[field] === opt ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "text-slate-500 hover:text-slate-300"}`}>{opt}</button>
       ))}
     </div>
   );
@@ -989,73 +1017,73 @@ function ProfileSetupScreen({ profile, setProfile, settings, userId, onClose, on
       </div>
 
       <div className="space-y-4">
-        <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Physical Stats</div>
+        <div className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider">Physical Stats</div>
         <div className="grid grid-cols-2 gap-3">
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Bodyweight</label>
+              <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider">Bodyweight</label>
               <div className="flex gap-0.5 bg-slate-900/60 rounded-md p-0.5 border border-slate-700/40">
                 {["lbs", "kg"].map(u => (
                   <button key={u} type="button" onClick={() => setWeightUnit(u)}
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-semibold transition-all ${weightUnit === u ? "bg-sky-500/20 text-sky-300" : "text-slate-500 hover:text-slate-300"}`}>{u}</button>
+                    className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition-all ${weightUnit === u ? "bg-sky-500/20 text-sky-300" : "text-slate-500 hover:text-slate-300"}`}>{u}</button>
                 ))}
               </div>
             </div>
-            <p className="text-[10px] text-slate-600 mb-1.5">Used to personalise protein, carb, and hydration targets</p>
+            <p className="text-[12px] text-slate-600 mb-1.5">Used to personalise protein and hydration targets</p>
             <input type="number" value={form.bodyweight} onChange={e => set("bodyweight", e.target.value)}
               className="w-full bg-slate-900/60 border border-slate-600/50 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-sky-500/50 appearance-none" placeholder="—" />
           </div>
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Height</label>
+              <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider">Height</label>
               <div className="flex gap-0.5 bg-slate-900/60 rounded-md p-0.5 border border-slate-700/40">
                 {["cm", "in"].map(u => (
                   <button key={u} type="button" onClick={() => setHeightUnit(u)}
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-semibold transition-all ${heightUnit === u ? "bg-sky-500/20 text-sky-300" : "text-slate-500 hover:text-slate-300"}`}>{u}</button>
+                    className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition-all ${heightUnit === u ? "bg-sky-500/20 text-sky-300" : "text-slate-500 hover:text-slate-300"}`}>{u}</button>
                 ))}
               </div>
             </div>
-            <p className="text-[10px] text-slate-600 mb-1.5">Used for BMI context in recovery nudges</p>
+            <p className="text-[12px] text-slate-600 mb-1.5">Used for BMI context in recovery nudges</p>
             <input type="number" value={form.height} onChange={e => set("height", e.target.value)}
               className="w-full bg-slate-900/60 border border-slate-600/50 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-sky-500/50 appearance-none" placeholder="—" />
           </div>
         </div>
         <div>
-          <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">Biological Sex</label>
-          <p className="text-[10px] text-slate-600 mb-1.5">Used only for hydration baseline calculation</p>
+          <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">Biological Sex</label>
+          <p className="text-[12px] text-slate-600 mb-1.5">Used only for hydration baseline calculation</p>
           <Toggle field="sex" options={["Male", "Female", "Non-binary", "Prefer not to say"]} />
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block mb-1.5">Date of Birth</label>
+            <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider block mb-1.5">Date of Birth</label>
             <input type="date" value={form.dob} onChange={e => set("dob", e.target.value)}
               className="w-full bg-slate-900/60 border border-slate-600/50 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-sky-500/50 appearance-none" />
           </div>
           <div>
-            <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">Dominant Hand</label>
-            <p className="text-[10px] text-slate-600 mb-1.5">Helps interpret left/right force asymmetries in your force marker</p>
+            <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">Dominant Hand</label>
+            <p className="text-[12px] text-slate-600 mb-1.5">Helps interpret left/right force asymmetries in your force marker</p>
             <Toggle field="dominantHand" options={["Left", "Right"]} />
           </div>
         </div>
       </div>
 
       <div className="space-y-4">
-        <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Climbing Background</div>
+        <div className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider">Climbing Background</div>
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block mb-1.5">Years Climbing</label>
+            <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider block mb-1.5">Years Climbing</label>
             <input type="number" value={form.climbingYears} onChange={e => set("climbingYears", e.target.value)}
               className="w-full bg-slate-900/60 border border-slate-600/50 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-sky-500/50 appearance-none" placeholder="—" />
           </div>
           <div>
-            <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">Years of Structured Training</label>
-            <p className="text-[10px] text-slate-600 mb-1.5">Years of structured training programs, separate from general climbing</p>
+            <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">Years of Structured Training</label>
+            <p className="text-[12px] text-slate-600 mb-1.5">Years of structured training programs, separate from general climbing</p>
             <input type="number" value={form.trainingYears} onChange={e => set("trainingYears", e.target.value)}
               className="w-full bg-slate-900/60 border border-slate-600/50 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-sky-500/50 appearance-none" placeholder="—" />
           </div>
         </div>
         <div>
-          <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block mb-1.5">Primary Discipline</label>
+          <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider block mb-1.5">Primary Discipline</label>
           <div className="flex flex-wrap gap-1.5">
             {["Bouldering", "Sport", "Trad", "Speed"].map(opt => {
               const active = (form.discipline || []).includes(opt);
@@ -1068,42 +1096,42 @@ function ProfileSetupScreen({ profile, setProfile, settings, userId, onClose, on
                   if (isActive) delete newPct[opt];
                   return { ...p, discipline: newDisc, disciplinePct: newPct };
                 });
-              }} className={`px-2.5 py-1 rounded-full text-[10px] font-semibold border transition-all ${active ? "bg-sky-500/25 text-sky-300 border-sky-500/40" : "bg-slate-800/60 text-slate-500 border-slate-700/40 hover:border-slate-600"}`}>{opt}</button>;
+              }} className={`px-2.5 py-1 rounded-full text-[12px] font-semibold border transition-all ${active ? "bg-sky-500/25 text-sky-300 border-sky-500/40" : "bg-slate-800/60 text-slate-500 border-slate-700/40 hover:border-slate-600"}`}>{opt}</button>;
             })}
           </div>
           {(form.discipline || []).length >= 2 && (
             <div className="mt-2 space-y-1.5">
-              <p className="text-[10px] text-slate-600">Approximate percentage of training time</p>
+              <p className="text-[12px] text-slate-600">Approximate percentage of training time</p>
               {(form.discipline || []).map(disc => (
                 <div key={disc} className="flex items-center gap-2">
-                  <span className="text-[10px] text-slate-400 w-20 shrink-0">{disc}</span>
+                  <span className="text-[12px] text-slate-400 w-20 shrink-0">{disc}</span>
                   <input type="number" min="0" max="100"
                     value={(form.disciplinePct || {})[disc] ?? ""}
                     onChange={e => setForm(p => ({ ...p, disciplinePct: { ...(p.disciplinePct || {}), [disc]: Math.min(100, Math.max(0, Number(e.target.value))) } }))}
                     className="w-16 bg-slate-900/60 border border-slate-600/50 rounded-lg px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-sky-500/50 appearance-none" placeholder="%" />
-                  <span className="text-[10px] text-slate-600">%</span>
+                  <span className="text-[12px] text-slate-600">%</span>
                 </div>
               ))}
             </div>
           )}
         </div>
         <div>
-          <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block mb-1.5">Typical Training Split</label>
+          <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider block mb-1.5">Typical Training Split</label>
           <div className="flex items-center gap-2 mb-1">
-            <span className="text-[10px] text-slate-500 w-12 text-left">Indoor</span>
+            <span className="text-[12px] text-slate-500 w-12 text-left">Indoor</span>
             <input type="range" min="0" max="100" step="10" value={form.indoorOutdoorSplit ?? 50}
               onChange={e => set("indoorOutdoorSplit", Number(e.target.value))}
               className="flex-1 h-1.5 rounded-full appearance-none bg-slate-700 accent-sky-500 cursor-pointer" />
-            <span className="text-[10px] text-slate-500 w-12 text-right">Outdoor</span>
+            <span className="text-[12px] text-slate-500 w-12 text-right">Outdoor</span>
           </div>
-          <div className="text-center text-[11px] text-slate-300">
+          <div className="text-center text-[12px] text-slate-300">
             {(() => { const v = form.indoorOutdoorSplit ?? 50; return v === 50 ? '50% Indoor / 50% Outdoor' : v < 50 ? `${100 - v}% Indoor / ${v}% Outdoor` : `${v}% Outdoor / ${100 - v}% Indoor`; })()}
           </div>
         </div>
-        <p className="text-[10px] text-slate-600">Grades are subjective interpretations of physical challenge, but let's track them 🙂</p>
+        <p className="text-[12px] text-slate-600">Grades are subjective interpretations of physical challenge, but let's track them 🙂</p>
         <div>
-          <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">Onsight Grade — Sport</label>
-          <p className="text-[10px] text-slate-600 mb-1.5">Hardest grade you can climb first try with no beta</p>
+          <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">Onsight Grade — Sport</label>
+          <p className="text-[12px] text-slate-600 mb-1.5">Hardest grade you can climb first try with no beta</p>
           <select value={form.onsightGradeSport} onChange={e => set("onsightGradeSport", e.target.value)}
             className="w-full bg-slate-900/60 border border-slate-600/50 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-sky-500/50 appearance-none">
             <option value="">Select...</option>
@@ -1111,8 +1139,8 @@ function ProfileSetupScreen({ profile, setProfile, settings, userId, onClose, on
           </select>
         </div>
         <div>
-          <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">Flash Grade — Boulder</label>
-          <p className="text-[10px] text-slate-600 mb-1.5">Hardest grade you can climb first try with no beta</p>
+          <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">Flash Grade — Boulder</label>
+          <p className="text-[12px] text-slate-600 mb-1.5">Hardest grade you can climb first try with no beta</p>
           <select value={form.flashGradeBoulder} onChange={e => set("flashGradeBoulder", e.target.value)}
             className="w-full bg-slate-900/60 border border-slate-600/50 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-sky-500/50 appearance-none">
             <option value="">Select...</option>
@@ -1151,12 +1179,41 @@ function ProfileSetupScreen({ profile, setProfile, settings, userId, onClose, on
 }
 
 // ─── Main App ───
+// Shown after opening a password reset link from an email.
+function NewPasswordScreen({ onDone }) {
+  const [pw, setPw] = useState("");
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const save = async () => {
+    if (pw.length < 8) { setErr("Use at least 8 characters."); return; }
+    setBusy(true); setErr("");
+    const { error } = await withTimeout(supabase.auth.updateUser({ password: pw })).catch(error => ({ error }));
+    setBusy(false);
+    if (error) setErr(error.message === "timeout" ? "No reply from the server. Check your connection and try again." : error.message);
+    else onDone();
+  };
+  return (
+    <div className="min-h-screen bg-slate-950 flex items-center justify-center" style={{ fontFamily: "'DM Sans', sans-serif" }}>
+      <div className="text-center space-y-4 px-8 max-w-sm w-full">
+        <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-sky-500 to-emerald-500 flex items-center justify-center mx-auto"><Mountain size={32} className="text-white" /></div>
+        <h1 className="text-2xl font-bold text-slate-200">Choose a new password</h1>
+        <input type={show ? "text" : "password"} autoComplete="new-password" value={pw} onChange={e => setPw(e.target.value)} onKeyDown={e => { if (e.key === "Enter") save(); }} placeholder="New password" aria-label="New password"
+          className="w-full bg-slate-900/60 border border-slate-600/50 rounded-xl px-4 py-3 text-slate-200 focus:outline-none focus:border-sky-500/50 placeholder-slate-600" />
+        <button onClick={() => setShow(v => !v)} className="text-xs text-sky-400 font-semibold">{show ? "Hide" : "Show"} password</button>
+        {err && <p role="alert" className="text-xs text-red-400">{err}</p>}
+        <button onClick={save} disabled={busy || !pw} className="w-full py-3 rounded-xl text-sm font-semibold bg-sky-500 text-white disabled:opacity-40">{busy ? "Saving..." : "Save and continue"}</button>
+      </div>
+    </div>
+  );
+}
+
 export default function ClimbingTracker() {
   const [loading, setLoading] = useState(true);
   const [userId, setUserId] = useState(null);
   const [displayName, setDisplayName] = useState(null);
   // Auth form state
-  const [authMode, setAuthMode] = useState("signin"); // "signin" | "signup"
+  const [authMode, setAuthMode] = useState(RESET_LINK_FAILED ? "forgot" : "signin"); // "signin" | "signup" | "forgot"
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authName, setAuthName] = useState("");
@@ -1182,6 +1239,17 @@ export default function ClimbingTracker() {
   const saveTimers = useRef({});
   // Last version of each date-keyed log known to be on the server, for day-level saves.
   const lastSavedRef = useRef({});
+  // Changes not yet confirmed by the server: { key: value }. Kept until a save succeeds.
+  const pendingRef = useRef({});
+  const savingRef = useRef({});
+  const retryRef = useRef({ timer: null, delay: 0 });
+  const loadedRef = useRef({}); // values exactly as loaded, so loading doesn't trigger a save
+  const [unsaved, setUnsaved] = useState(false);
+  const [dataReady, setDataReady] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const sessionRef = useRef(null);
+  const [recovering, setRecovering] = useState(OPENED_FROM_RESET_LINK);
+  const [authNote, setAuthNote] = useState(RESET_LINK_FAILED ? "That reset link has expired or was already used. Enter your email to get a new one." : "");
 
   // Coach View state — coachUsers is { id, username }[]
   const [coachUsers, setCoachUsers] = useState([]);
@@ -1191,67 +1259,88 @@ export default function ClimbingTracker() {
   const [isFullAdmin, setIsFullAdmin] = useState(false);
   const [authReady, setAuthReady] = useState(false);
 
+  // Work out who is signed in and load their data. Any failure or timeout shows the
+  // "could not load" screen: never the empty profile form, which could be saved over
+  // the athlete's stored profile.
+  async function startUser(session) {
+    const uid = session.user.id;
+    sessionRef.current = session;
+    // Coach tab access comes from the database (admins / coach_access tables),
+    // not user_metadata, which any user can edit for themselves.
+    // Falls back to the old flag if the coach_role function isn't installed yet.
+    const { data: role, error: roleErr } = await withTimeout(supabase.rpc('coach_role')).catch(error => ({ data: null, error }));
+    const adminFlag = roleErr ? session.user.user_metadata?.isAdmin === true : !!role;
+    setIsAdmin(adminFlag);
+    setIsFullAdmin(roleErr ? adminFlag : role === 'admin');
+    setAuthReady(true);
+    // Supabase re-fires this callback (SIGNED_IN / TOKEN_REFRESHED) whenever the
+    // tab regains focus. If this user's data is already loaded, treat it as a
+    // session refresh only: no reload, no loading screen, no state reset.
+    if (loadedUidRef.current === uid && initialized.current) return;
+    setUserId(uid);
+    setLoadError(false);
+    setLoading(true);
+    let name;
+    try { name = await withTimeout(getProfile(uid)); }
+    catch (e) { console.error("Profile lookup failed:", e); setLoadError(true); setLoading(false); return; }
+    if (name) {
+      setDisplayName(name);
+      await loadDataForUser(uid);
+    } else {
+      // Authenticated but no profile yet: the display-name screen will show
+      setLoading(false);
+    }
+  }
+
   // Listen to Supabase auth state changes
   useEffect(() => {
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    let sawSession = false;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") setRecovering(true);
       if (session?.user) {
-        const uid = session.user.id;
-        // Coach tab access comes from the database (admins / coach_access tables),
-        // not user_metadata, which any user can edit for themselves.
-        // Falls back to the old flag if the coach_role function isn't installed yet.
-        const { data: role, error: roleErr } = await supabase.rpc('coach_role');
-        const adminFlag = roleErr ? session.user.user_metadata?.isAdmin === true : !!role;
-        setIsAdmin(adminFlag);
-        setIsFullAdmin(roleErr ? adminFlag : role === 'admin');
-        setAuthReady(true);
-        // Supabase re-fires this callback (SIGNED_IN / TOKEN_REFRESHED) whenever the
-        // tab regains focus. If this user's data is already loaded, treat it as a
-        // session refresh only: no reload, no loading screen, no state reset.
-        if (loadedUidRef.current === uid && initialized.current) return;
-        setUserId(uid);
-        setLoading(true);
-        const name = await getProfile(uid);
-        if (name) {
-          setDisplayName(name);
-          await loadDataForUser(uid);
-          if (initialized.current) loadedUidRef.current = uid;
-        } else {
-          // Authenticated but no profile yet — profile screen will show
-          setLoading(false);
-        }
+        sawSession = true;
+        // Supabase holds its auth lock while this callback runs, so any request made
+        // inside it can deadlock. Hand the work to the next tick instead.
+        setTimeout(() => startUser(session), 0);
       } else {
+        sessionRef.current = null;
         setUserId(null);
         setDisplayName(null);
         setIsAdmin(false);
         setAuthReady(true);
         initialized.current = false; lastSavedRef.current = {};
-        loadedUidRef.current = null;
+        loadedUidRef.current = null; loadedRef.current = {};
+        Object.values(saveTimers.current).forEach(clearTimeout);
+        clearTimeout(retryRef.current.timer);
+        pendingRef.current = {}; setUnsaved(false);
+        setDataReady(false); setLoadError(false);
+        setFailedTables([]); failedTablesRef.current = [];
         setDailyData({});
         setClimbData({});
         setAssessData([]);
         setInjuryData([]);
         setSettings({ instrument: "Tindeq", unit: "lbs" });
+        setProfile(emptyProfile());
         setLoading(false);
       }
     });
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (!session) { setLoading(false); setAuthReady(true); }
     });
-    // Hard safety net: if auth + data fetch takes longer than 8 s (e.g. slow
-    // network on first launch from home screen), stop the spinner so the user
-    // sees the sign-in screen rather than an infinite wheel.
-    const launchTimeout = setTimeout(() => setLoading(false), 8000);
+    // If sign-in status itself can't be worked out in 8 s, show the sign-in screen
+    // rather than an endless spinner. Once a user is known, loading has its own timeout.
+    const launchTimeout = setTimeout(() => { if (!sawSession) setLoading(false); }, 8000);
     return () => { subscription.unsubscribe(); clearTimeout(launchTimeout); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Load data for a user — wrapped in a 6s timeout so a slow/offline network
-  // never leaves the app stuck on the loading screen after launch.
+  // Load data for a user, with a timeout so a slow network never leaves the app
+  // stuck on the loading screen.
   async function loadDataForUser(uid) {
+    setLoadError(false);
+    setLoading(true);
     try {
-      const timeout = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error("timeout")), 6000)
-      );
-      const data = await Promise.race([loadUserData(uid), timeout]);
+      const data = await withTimeout(loadUserData(uid));
       const failed = data.failedTables || [];
       setFailedTables(failed);
       failedTablesRef.current = failed;
@@ -1280,7 +1369,8 @@ export default function ClimbingTracker() {
       lastSavedRef.current = { daily: cleanedDaily, climbs: data.climbs };
       setAssessData(data.assess);
       setInjuryData(data.injury);
-      setSettings({ instrument: 'Tindeq', unit: 'lbs', ...data.settings });
+      const sett = { instrument: 'Tindeq', unit: 'lbs', ...data.settings };
+      setSettings(sett);
       let prof = data.profile;
       if (!failed.includes('athlete_data')) {
         // Strip stale _lastKey from nudgeState (written by an older version)
@@ -1299,6 +1389,7 @@ export default function ClimbingTracker() {
         }
       }
       setProfile(prof);
+      loadedRef.current = { daily: cleanedDaily, climbs: data.climbs, assess: data.assess, injury: data.injury, settings: sett, profile: prof };
 
       if (!failed.includes('athlete_data')) {
         if (prof !== data.profile) dbSet('athlete_data', uid, prof, failed);
@@ -1310,12 +1401,14 @@ export default function ClimbingTracker() {
       // When athlete_data failed, the full-screen error state (rendered elsewhere) handles it —
       // no onboarding, no setup screen. Otherwise, warn if any other table failed to load.
       if (!failed.includes('athlete_data') && failed.length > 0) {
-        showStatus("error", "Some data did not load. Refresh before logging.");
+        showStatus("error", "Some of your data did not load. Refresh before logging.", true);
       }
       initialized.current = true;
+      setDataReady(true);
       loadedUidRef.current = uid;
-    } catch {
-      showStatus("error", "Could not load your data — check your connection and refresh");
+    } catch (e) {
+      console.error("Load failed:", e);
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -1336,35 +1429,89 @@ export default function ClimbingTracker() {
     setAuthLoading(false);
   }
 
+  // Email a reset link. The reply is the same whether or not the address has an
+  // account, so it can't be used to find out who uses Summit.
+  async function handleForgot() {
+    setAuthError(null); setAuthNote(""); setAuthLoading(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(authEmail.trim(), { redirectTo: window.location.origin });
+    setAuthLoading(false);
+    if (error) setAuthError(/rate limit|seconds/i.test(error.message) ? "Too many reset emails just now. Wait a few minutes and try again." : error.message);
+    else setAuthNote("If that email has an account, a reset link is on its way. Check your spam folder too.");
+  }
+
   async function handleSignOut() {
+    // Don't drop changes that haven't reached the server.
+    if (Object.keys(pendingRef.current).length) {
+      await Promise.all(Object.keys(pendingRef.current).map(flushSave));
+      if (Object.keys(pendingRef.current).length && !window.confirm("Some changes aren't saved yet. Sign out and lose them?")) return;
+    }
     initialized.current = false;
     await supabase.auth.signOut();
     setTab("today");
   }
 
-  // Debounced save — batches rapid edits into a single Supabase upsert per table
+  // Debounced save: batches rapid edits into one request per table. A change stays in
+  // pendingRef until the server confirms it, and failed saves retry on their own.
   const TABLE_MAP = { daily: "daily_logs", climbs: "climb_logs", assess: "assessments", injury: "injury_logs", settings: "settings", profile: "athlete_data" };
-  const debouncedSave = useCallback((key, value) => {
-    if (!initialized.current || !userId) return;
-    const table = TABLE_MAP[key]; if (!table) return;
+  const flushSave = useCallback(async (key) => {
     clearTimeout(saveTimers.current[key]);
-    saveTimers.current[key] = setTimeout(async () => {
-      if (failedTablesRef.current.includes(table)) {
-        showStatus("error", "Not saved because this data did not load. Refresh and try again.");
-        return;
-      }
-      let ok;
+    if (!initialized.current || !userId || !(key in pendingRef.current) || savingRef.current[key]) return;
+    const table = TABLE_MAP[key];
+    const value = pendingRef.current[key];
+    if (failedTablesRef.current.includes(table)) {
+      delete pendingRef.current[key];
+      showStatus("error", "Not saved, because this data did not load. Refresh and try again.", true);
+      return;
+    }
+    savingRef.current[key] = true;
+    let ok = false;
+    try {
       if (key === "daily" || key === "climbs") {
-        const res = await dbMergeDays(table, lastSavedRef.current[key], value);
-        ok = res === "ok" || (res === "missing" && await dbSet(table, userId, value, failedTablesRef.current));
+        const res = await withTimeout(dbMergeDays(table, lastSavedRef.current[key], value));
+        ok = res === "ok" || (res === "missing" && await withTimeout(dbSet(table, userId, value, failedTablesRef.current)));
         if (ok) lastSavedRef.current[key] = value;
       } else {
-        ok = await dbSet(table, userId, value, failedTablesRef.current);
+        ok = await withTimeout(dbSet(table, userId, value, failedTablesRef.current));
       }
-      if (!ok) showStatus("error", "Save failed — check your connection");
-    }, 500);
+    } catch (e) { console.error(`Save failed (${table}):`, e); }
+    savingRef.current[key] = false;
+    if (!initialized.current) return; // signed out meanwhile
+    if (ok) {
+      const newer = pendingRef.current[key] !== value;
+      if (!newer) delete pendingRef.current[key];
+      if (!Object.keys(pendingRef.current).length) { clearTimeout(retryRef.current.timer); retryRef.current.delay = 0; setUnsaved(false); }
+      if (newer) flushSave(key);
+    } else {
+      setUnsaved(true);
+      // Retry after 5 s, then 10, 20... up to once a minute.
+      const delay = Math.min(60000, (retryRef.current.delay || 2500) * 2);
+      retryRef.current.delay = delay;
+      clearTimeout(retryRef.current.timer);
+      retryRef.current.timer = setTimeout(() => Object.keys(pendingRef.current).forEach(flushSave), delay);
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
+  const saveAllNow = useCallback(() => Object.keys(pendingRef.current).forEach(flushSave), [flushSave]);
+  const debouncedSave = useCallback((key, value) => {
+    if (!initialized.current || !userId || !TABLE_MAP[key]) return;
+    if (loadedRef.current[key] === value) return; // just loaded, nothing to save
+    delete loadedRef.current[key];
+    pendingRef.current[key] = value;
+    clearTimeout(saveTimers.current[key]);
+    saveTimers.current[key] = setTimeout(() => flushSave(key), 500);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, flushSave]);
+
+  // Save straight away when signal returns or the app is put away, and warn before
+  // closing the page with unsaved changes.
+  useEffect(() => {
+    const onHide = () => saveAllNow();
+    const onLeave = (e) => { if (Object.keys(pendingRef.current).length) { saveAllNow(); e.preventDefault(); e.returnValue = ""; } };
+    window.addEventListener("online", onHide);
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("beforeunload", onLeave);
+    return () => { window.removeEventListener("online", onHide); document.removeEventListener("visibilitychange", onHide); window.removeEventListener("beforeunload", onLeave); };
+  }, [saveAllNow]);
 
   useEffect(() => { debouncedSave("daily", dailyData); }, [dailyData, debouncedSave]);
   useEffect(() => { debouncedSave("climbs", climbData); }, [climbData, debouncedSave]);
@@ -1430,16 +1577,13 @@ export default function ClimbingTracker() {
     return [];
   }, [dailyData, selectedDate]);
 
-  const sessionLoad = daySessions.reduce((total, s) => {
-    if (s.sessionType === 'Rest' || !s.sessionDuration || !s.sessionRPE) return total;
-    return total + (Number(s.sessionDuration) || 0) * (Number(s.sessionRPE) || 0);
-  }, 0);
-
-
+  const sessionLoad = dayLoad(dailyData[selectedDate]);
+  // Keep the stored copy (used in exports) in step, including when it drops to 0.
   useEffect(() => {
-    if (sessionLoad > 0 && dailyData[selectedDate]?.sessionLoad !== sessionLoad)
-      setDailyData(prev => ({ ...prev, [selectedDate]: { ...(prev[selectedDate] || emptyDay()), sessionLoad } }));
-  }, [sessionLoad, selectedDate]);
+    const d = dailyData[selectedDate];
+    if (d && (Number(d.sessionLoad) || 0) !== sessionLoad)
+      setDailyData(prev => prev[selectedDate] ? { ...prev, [selectedDate]: withLoad(prev[selectedDate]) } : prev);
+  }, [sessionLoad, selectedDate, dailyData]);
 
   const datesSorted = useMemo(() => Object.keys(dailyData).sort(), [dailyData]);
   const ewmaData = useMemo(() => computeEWMA(dailyData, datesSorted, profile?.gapDecayRanges), [dailyData, datesSorted, profile?.gapDecayRanges]);
@@ -1509,10 +1653,10 @@ export default function ClimbingTracker() {
 
     const arrow = z >= 2.0 ? "↑↑" : "↑";
     const label = z >= 2.5
-      ? "exceptionally fast buildup vs your typical 7-day average"
+      ? "building far faster than you usually do"
       : z >= 2.0
-        ? "unusually fast buildup vs your typical 7-day average"
-        : "building faster than your typical 7-day average";
+        ? "building much faster than you usually do"
+        : "building faster than you usually do";
 
     return { z: Math.round(z * 10) / 10, arrow, label, isUnusual: true };
   }, [ewmaData, datesSorted, selectedDate]);
@@ -1543,7 +1687,7 @@ export default function ClimbingTracker() {
   }, [dailyData, datesSorted, selectedDate, day.markerType]);
 
   const weekOnOffSplit = useMemo(() => {
-    const last7 = datesSorted.slice(-7);
+    const last7 = datesInRange(datesSorted, 7, todayStr());
     let onWall = 0, offWall = 0;
     last7.forEach(d => {
       const sessions = dailyData[d]?.sessions || [];
@@ -1558,7 +1702,7 @@ export default function ClimbingTracker() {
   }, [dailyData, datesSorted]);
   const displayWeekOnOffSplit = useMemo(() => previewMode
     ? (() => {
-        const last7 = Object.keys(sampleData.daily).sort().slice(-7);
+        const last7 = datesInRange(Object.keys(sampleData.daily).sort(), 7, todayStr());
         let onWall = 0, offWall = 0;
         last7.forEach(d => {
           const sessions = sampleData.daily[d]?.sessions || [];
@@ -1629,8 +1773,8 @@ export default function ClimbingTracker() {
       const fc = allFlagged.length;
       const bColor = fc >= 2 ? "red" : fc > 0 ? "yellow" : "gray";
       const bSummary = fc > 0
-        ? `${fc} item${fc > 1 ? "s" : ""} below threshold`
-        : "Looking good today: all markers within norm";
+        ? `${fc} thing${fc > 1 ? "s" : ""} lower than expected`
+        : "Looking good: everything is around your usual";
       return { color: bColor, summary: bSummary, items: allFlagged, positiveItems: [], isBaseline: true, baselineDay: daysWithData };
     }
 
@@ -1660,7 +1804,7 @@ export default function ClimbingTracker() {
     if (hrvZFlag) flaggedItems.push(hrvZFlag);
     if (loadTrajectory?.isUnusual) {
       flaggedItems.push({
-        label: `Load rate ${loadTrajectory.arrow} (+${loadTrajectory.z} SD) — ${loadTrajectory.label}`,
+        label: `Load is ${loadTrajectory.label}`,
         arrow: null,
         z: null,
         pct: null,
@@ -1697,13 +1841,13 @@ export default function ClimbingTracker() {
     const leadNegative = severeCount >= 2 || totalFlagged >= 3;
     let summary;
     if (leadNegative) {
-      summary = `${totalFlagged} marker${totalFlagged > 1 ? "s" : ""} below your baseline`;
+      summary = `${totalFlagged} thing${totalFlagged > 1 ? "s" : ""} worse than your usual`;
     } else if (totalFlagged === 1) {
-      summary = "Overall tracking well — 1 item to note";
+      summary = "Mostly around your usual, 1 thing to note";
     } else if (totalFlagged === 0 && positiveItems.length > 0) {
-      summary = `${positiveItems.length} personal best${positiveItems.length > 1 ? "s" : ""}`;
+      summary = `${positiveItems.length} thing${positiveItems.length > 1 ? "s" : ""} better than your usual`;
     } else {
-      summary = "Looking good today: all markers within norm";
+      summary = "Looking good: everything is around your usual";
     }
 
     // Color
@@ -1725,14 +1869,9 @@ export default function ClimbingTracker() {
     const getPositiveCues = () => {
       const cues = [];
 
-      // Load ratio in optimal range
-      if (todayEWMA.ratio >= 0.8 && todayEWMA.ratio <= 1.1 && todayEWMA.chronic > 0) {
-        cues.push({ text: `Load ratio in optimal range (${todayEWMA.ratio})` });
-      }
-
       // Rest day yesterday
-      const yesterday = datesSorted[datesSorted.indexOf(selectedDate) - 1];
-      if (yesterday) {
+      const yesterday = shiftDay(selectedDate, -1); // the calendar day, not the last logged one
+      if (dailyData[yesterday]) {
         const ySessions = dailyData[yesterday]?.sessions || [];
         const wasRest = ySessions.length > 0 && ySessions.every(s => s.sessionType === "Rest");
         const wasOffWall = ySessions.length > 0 && ySessions.every(s =>
@@ -1818,7 +1957,7 @@ export default function ClimbingTracker() {
     };
     return getPositiveCues();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dailyData, selectedDate, datesSorted, todayEWMA]);
+  }, [dailyData, selectedDate, datesSorted]);
 
   const restPattern = useMemo(() => {
     const isFullRestDay = (d) => {
@@ -2008,9 +2147,11 @@ export default function ClimbingTracker() {
   }, [dailyData, datesSorted, selectedDate, ewmaData, profile]);
   const shiftDate = (days) => { const d = new Date(selectedDate + "T12:00:00"); d.setDate(d.getDate() + days); setSelectedDate(d.toISOString().slice(0, 10)); };
 
-  const showStatus = (type, msg) => {
+  const statusTimer = useRef(null);
+  const showStatus = (type, msg, stay = false) => {
     setDataStatus({ type, msg });
-    setTimeout(() => setDataStatus(null), 3000);
+    clearTimeout(statusTimer.current);
+    if (!stay) statusTimer.current = setTimeout(() => setDataStatus(null), 4000);
   };
 
   const [autoSavedNote, setAutoSavedNote] = useState("");
@@ -2028,6 +2169,7 @@ export default function ClimbingTracker() {
       type,
       route: c.name || "", isProject: !!c.isProject,
       [isBoulder ? "gradeBoulder" : "gradeSport"]: c.grade || "",
+      climbKey: c.climbKey ? `${ls.id}_${c.climbKey}` : "",
       sent: !!c.sent, attempts: "1", rpe: c.rpe || "", moves: c.moves || "",
       notes: c.setLabel ? `Set: ${c.setLabel}` : "",
       liveSessionId: ls.id, durationSec: Math.round((c.end - c.start) / 1000),
@@ -2052,7 +2194,7 @@ export default function ClimbingTracker() {
         const slot = sessions.findIndex(x => (!x.sessionType || x.sessionType === "Rest") && !x.sessionDuration);
         if (slot >= 0) sessions[slot] = ns; else sessions.push(ns);
       });
-      return { ...prev, [date]: { ...d, sessions } };
+      return { ...prev, [date]: withLoad({ ...d, sessions }) };
     });
   };
 
@@ -2114,8 +2256,11 @@ export default function ClimbingTracker() {
     ...(SHOW_PLAN_TAB ? [{ id: "plan", label: "Plan", icon: Calendar }] : []),
   ];
 
+  if (recovering && userId) return <NewPasswordScreen onDone={() => { setRecovering(false); window.history.replaceState(null, "", window.location.pathname); }} />;
+
+  const loadFailed = loadError || failedTables.includes('athlete_data');
   // Loading screen
-  if (loading) return (
+  if (loading || (userId && displayName && !dataReady && !loadFailed)) return (
     <div className="min-h-screen bg-slate-950 flex items-center justify-center">
       <div className="text-center space-y-3">
         <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-sky-500 to-emerald-500 flex items-center justify-center mx-auto"><Mountain size={24} className="text-white" /></div>
@@ -2126,7 +2271,9 @@ export default function ClimbingTracker() {
     </div>
   );
 
-  // Auth screen — sign in / sign up
+  const submitAuth = () => authMode === "forgot" ? handleForgot() : authMode === "signin" ? handleSignIn() : handleSignUp();
+  const authFilled = !authLoading && authEmail.trim() && (authMode === "forgot" || authPassword.trim());
+  // Auth screen: sign in, sign up, or ask for a password reset
   if (!userId) return (
     <div className="min-h-screen bg-slate-950 flex items-center justify-center" style={{ fontFamily: "'DM Sans', sans-serif" }}>
       <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&display=swap" rel="stylesheet" />
@@ -2134,7 +2281,7 @@ export default function ClimbingTracker() {
         <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-sky-500 to-emerald-500 flex items-center justify-center mx-auto"><Mountain size={32} className="text-white" /></div>
         <div><h1 className="text-2xl font-bold text-slate-200">Summit</h1><p className="text-sm text-slate-500 mt-1">Climbing Performance Tracker</p></div>
         <div className="flex gap-1 bg-slate-900/50 rounded-xl p-1">
-          {["signin", "signup"].map(m => <button key={m} onClick={() => { setAuthMode(m); setAuthError(null); }} className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-all ${authMode === m ? "bg-slate-700/60 text-white" : "text-slate-500 hover:text-slate-300"}`}>{m === "signin" ? "Sign In" : "Create Account"}</button>)}
+          {["signin", "signup"].map(m => <button key={m} onClick={() => { setAuthMode(m); setAuthError(null); setAuthNote(""); }} className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-all ${authMode === m ? "bg-slate-700/60 text-white" : "text-slate-500 hover:text-slate-300"}`}>{m === "signin" ? "Sign In" : "Create Account"}</button>)}
         </div>
         <div className="space-y-3">
           {authMode === "signup" && (
@@ -2143,17 +2290,39 @@ export default function ClimbingTracker() {
           )}
           <input type="email" value={authEmail} onChange={e => setAuthEmail(e.target.value)} placeholder="Email"
             className="w-full bg-slate-900/60 border border-slate-600/50 rounded-xl px-4 py-3 text-slate-200 focus:outline-none focus:border-sky-500/50 focus:ring-1 focus:ring-sky-500/30 placeholder-slate-600"
-            onKeyDown={e => { if (e.key === "Enter") authMode === "signin" ? handleSignIn() : handleSignUp(); }} />
-          <input type="password" value={authPassword} onChange={e => setAuthPassword(e.target.value)} placeholder="Password"
+            onKeyDown={e => { if (e.key === "Enter") submitAuth(); }} />
+          {authMode !== "forgot" && <input type="password" value={authPassword} onChange={e => setAuthPassword(e.target.value)} placeholder="Password"
             className="w-full bg-slate-900/60 border border-slate-600/50 rounded-xl px-4 py-3 text-slate-200 focus:outline-none focus:border-sky-500/50 focus:ring-1 focus:ring-sky-500/30 placeholder-slate-600"
-            onKeyDown={e => { if (e.key === "Enter") authMode === "signin" ? handleSignIn() : handleSignUp(); }} />
-          {authError && <p className="text-xs text-red-400 text-left">{authError}</p>}
-          <button onClick={authMode === "signin" ? handleSignIn : handleSignUp}
-            disabled={authLoading || !authEmail.trim() || !authPassword.trim()}
-            className={`w-full py-3 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2 ${(!authLoading && authEmail.trim() && authPassword.trim()) ? "bg-sky-500 text-white hover:bg-sky-600" : "bg-slate-800 text-slate-600 cursor-not-allowed"}`}>
-            {authLoading ? <Loader size={14} className="animate-spin" /> : authMode === "signin" ? "Sign In" : "Create Account"}
+            onKeyDown={e => { if (e.key === "Enter") submitAuth(); }} />}
+          {authError && <p role="alert" className="text-xs text-red-400 text-left">{authError}</p>}
+          {authNote && <p role="status" className="text-xs text-sky-300 text-left">{authNote}</p>}
+          <button onClick={submitAuth}
+            disabled={!authFilled}
+            className={`w-full py-3 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2 ${authFilled ? "bg-sky-500 text-white hover:bg-sky-600" : "bg-slate-800 text-slate-600 cursor-not-allowed"}`}>
+            {authLoading ? <Loader size={14} className="animate-spin" /> : authMode === "forgot" ? "Email me a reset link" : authMode === "signin" ? "Sign In" : "Create Account"}
           </button>
-          <p className="text-[10px] text-slate-600">Your data is securely stored in Supabase and tied to your account.</p>
+          {authMode === "signin" && <button onClick={() => { setAuthMode("forgot"); setAuthError(null); }} className="text-xs text-sky-400 font-semibold py-1">Forgot your password?</button>}
+          {authMode === "forgot" && <button onClick={() => { setAuthMode("signin"); setAuthError(null); setAuthNote(""); }} className="text-xs text-sky-400 font-semibold py-1">Back to sign in</button>}
+          <p className="text-[12px] text-slate-600">Your data is securely stored in Supabase and tied to your account.</p>
+        </div>
+      </div>
+    </div>
+  );
+
+  // Couldn't load: offer a retry. Must come before any screen that can save a profile.
+  if (userId && loadFailed) return (
+    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6" style={{ fontFamily: "'DM Sans', sans-serif" }}>
+      <div className="text-center space-y-6 max-w-sm w-full">
+        <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-red-500 to-amber-500 flex items-center justify-center mx-auto"><AlertTriangle size={32} className="text-white" /></div>
+        <div>
+          <h1 className="text-xl font-bold text-slate-200">We could not load your data</h1>
+          <p className="text-sm text-slate-500 mt-1">Your data is safe. Check your connection and try again.</p>
+        </div>
+        <div className="space-y-2">
+          <button onClick={() => sessionRef.current ? startUser(sessionRef.current) : window.location.reload()}
+            className="w-full py-3 rounded-xl text-sm font-semibold bg-sky-500 text-white hover:bg-sky-600 transition-all">Retry</button>
+          <button onClick={handleSignOut}
+            className="w-full py-2.5 rounded-xl text-sm font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 transition-all">Sign Out</button>
         </div>
       </div>
     </div>
@@ -2173,24 +2342,6 @@ export default function ClimbingTracker() {
           <button onClick={async () => { if (!authName.trim()) return; await upsertProfile(userId, authName.trim()); setDisplayName(authName.trim()); loadDataForUser(userId); }}
             disabled={!authName.trim()}
             className={`w-full py-3 rounded-xl text-sm font-semibold transition-all ${authName.trim() ? "bg-sky-500 text-white hover:bg-sky-600" : "bg-slate-800 text-slate-600 cursor-not-allowed"}`}>Start Tracking</button>
-        </div>
-      </div>
-    </div>
-  );
-
-  if (failedTables.includes('athlete_data')) return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6" style={{ fontFamily: "'DM Sans', sans-serif" }}>
-      <div className="text-center space-y-6 max-w-sm w-full">
-        <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-red-500 to-amber-500 flex items-center justify-center mx-auto"><AlertTriangle size={32} className="text-white" /></div>
-        <div>
-          <h1 className="text-xl font-bold text-slate-200">We could not load your profile</h1>
-          <p className="text-sm text-slate-500 mt-1">Your data is safe. Check your connection and try again.</p>
-        </div>
-        <div className="space-y-2">
-          <button onClick={() => loadDataForUser(userId)}
-            className="w-full py-3 rounded-xl text-sm font-semibold bg-sky-500 text-white hover:bg-sky-600 transition-all">Retry</button>
-          <button onClick={handleSignOut}
-            className="w-full py-2.5 rounded-xl text-sm font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 transition-all">Sign Out</button>
         </div>
       </div>
     </div>
@@ -2231,7 +2382,7 @@ export default function ClimbingTracker() {
                 ].map((item, i) => (
                   <div key={i} className="flex flex-col items-center gap-1">
                     <span className={item.label ? 'text-2xl' : 'text-slate-600 text-lg'}>{item.icon}</span>
-                    {item.label && <span className="text-[10px] text-slate-500">{item.label}</span>}
+                    {item.label && <span className="text-[12px] text-slate-500">{item.label}</span>}
                   </div>
                 ))}
               </div>
@@ -2276,19 +2427,26 @@ export default function ClimbingTracker() {
           <div className="flex items-center gap-2.5"><div className="w-8 h-8 rounded-lg bg-gradient-to-br from-sky-500 to-emerald-500 flex items-center justify-center"><Mountain size={16} className="text-white" /></div><h1 className="text-lg font-bold tracking-tight">Summit</h1></div>
           <button onClick={() => setShowSettings(!showSettings)} className="p-2 rounded-lg hover:bg-slate-800"><Settings size={18} className="text-slate-400" /></button>
         </div>
+        {(unsaved || dataStatus) && (
+          <div role="status" className={`px-4 py-2 text-xs font-semibold ${unsaved || dataStatus?.type === "error" ? "bg-amber-400 text-slate-950" : "bg-emerald-500 text-slate-950"}`}>
+            <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
+              <span>{unsaved ? "Not saved yet. Keep Summit open, it will keep trying." : dataStatus.msg}</span>
+              {unsaved ? <button onClick={saveAllNow} className="underline shrink-0">Try now</button> : <button onClick={() => setDataStatus(null)} aria-label="Dismiss" className="shrink-0"><X size={14} /></button>}
+            </div>
+          </div>
+        )}
       </header>
       {showSettings && <div className="max-w-2xl mx-auto px-4 py-4 bg-slate-900/50 border-b border-slate-800/50 space-y-4">
         <div className="flex items-center justify-between"><span className="text-sm font-semibold text-slate-300">Settings</span><button onClick={() => setShowSettings(false)}><X size={16} className="text-slate-500" /></button></div>
-        <div><div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1.5">Logged in as</div><div className="flex items-center justify-between bg-slate-900/60 rounded-lg px-3 py-2 border border-slate-700/40"><span className="text-sm font-semibold text-slate-200">{displayName}</span><div className="flex gap-3"><button onClick={() => { setShowSettings(false); setShowProfileEdit(true); }} className="text-[10px] text-emerald-400 hover:text-emerald-300 font-semibold">Edit Profile</button><button onClick={handleSignOut} className="text-[10px] text-sky-400 hover:text-sky-300 font-semibold">Sign Out</button></div></div></div>
-        <div><div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1.5">Default Instrument</div><InstrumentToggle value={settings.instrument} onChange={v => setSettings(p => ({ ...p, instrument: v }))} /></div>
-        <div><div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1.5">Units</div><div className="flex gap-1 bg-slate-900/60 rounded-lg p-0.5 border border-slate-700/40">{["lbs", "kg"].map(u => <button key={u} onClick={() => setSettings(p => ({ ...p, unit: u }))} className={`flex-1 py-1.5 px-2 rounded-md text-[10px] font-semibold transition-all ${settings.unit === u ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30" : "text-slate-500 hover:text-slate-300"}`}>{u}</button>)}</div></div>
-        <div><div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1.5">Data Management</div>
+        <div><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-1.5">Logged in as</div><div className="flex items-center justify-between bg-slate-900/60 rounded-lg px-3 py-2 border border-slate-700/40"><span className="text-sm font-semibold text-slate-200">{displayName}</span><div className="flex gap-3"><button onClick={() => { setShowSettings(false); setShowProfileEdit(true); }} className="text-[12px] text-emerald-400 hover:text-emerald-300 font-semibold">Edit Profile</button><button onClick={handleSignOut} className="text-[12px] text-sky-400 hover:text-sky-300 font-semibold">Sign Out</button></div></div></div>
+        <div><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-1.5">Default Instrument</div><InstrumentToggle value={settings.instrument} onChange={v => setSettings(p => ({ ...p, instrument: v }))} /></div>
+        <div><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-1.5">Units</div><div className="flex gap-1 bg-slate-900/60 rounded-lg p-0.5 border border-slate-700/40">{["lbs", "kg"].map(u => <button key={u} onClick={() => setSettings(p => ({ ...p, unit: u }))} className={`flex-1 py-1.5 px-2 rounded-md text-[12px] font-semibold transition-all ${settings.unit === u ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30" : "text-slate-500 hover:text-slate-300"}`}>{u}</button>)}</div></div>
+        <div><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-1.5">Data Management</div>
           <div className="flex gap-2">
             <button onClick={handleExport} className="flex-1 py-2 bg-sky-500/10 border border-sky-500/20 rounded-lg text-xs text-sky-400 hover:bg-sky-500/20 transition-all font-semibold flex items-center justify-center gap-1"><Download size={12} />Export</button>
             <label className="flex-1 py-2 bg-emerald-500/10 border border-emerald-500/20 rounded-lg text-xs text-emerald-400 hover:bg-emerald-500/20 transition-all font-semibold text-center cursor-pointer flex items-center justify-center gap-1"><Upload size={12} />Import<input type="file" accept=".json" className="hidden" onChange={e => { if (e.target.files[0]) handleImport(e.target.files[0]); }} /></label>
           </div>
-          {dataStatus && <p className={`text-[10px] mt-1.5 font-semibold ${dataStatus.type === "error" ? "text-red-400" : "text-emerald-400"}`}>{dataStatus.msg}</p>}
-          {!dataStatus && <p className="text-[10px] text-slate-600 mt-1">{Object.keys(dailyData).length} days logged</p>}
+          {<p className="text-[12px] text-slate-600 mt-1">{Object.keys(dailyData).length} days logged</p>}
         </div>
         {isAdmin && (
           <div className="pt-3 border-t border-slate-800/50">
@@ -2299,7 +2457,7 @@ export default function ClimbingTracker() {
                 setShowOnboarding(true);
                 setOnboardingStep(1);
               }}
-              className="w-full py-2 mt-2 text-[10px] text-violet-400 border border-violet-500/30 rounded-lg hover:bg-violet-500/10 transition-all">
+              className="w-full py-2 mt-2 text-[12px] text-violet-400 border border-violet-500/30 rounded-lg hover:bg-violet-500/10 transition-all">
               Dev: Preview onboarding
             </button>
             <button
@@ -2307,7 +2465,7 @@ export default function ClimbingTracker() {
                 setPreviewMode(p => !p);
                 setShowSettings(false);
               }}
-              className="w-full py-2 mt-2 text-[10px] text-violet-400 border border-violet-500/30 rounded-lg hover:bg-violet-500/10 transition-all">
+              className="w-full py-2 mt-2 text-[12px] text-violet-400 border border-violet-500/30 rounded-lg hover:bg-violet-500/10 transition-all">
               Dev: {previewMode ? 'Exit' : 'Force'} sample data preview
             </button>
           </div>
@@ -2331,9 +2489,9 @@ export default function ClimbingTracker() {
                 className="w-full py-3 bg-gradient-to-r from-sky-500 to-emerald-500 text-slate-950 rounded-xl text-sm font-bold">
                 Pick up from my last 21 days
               </button>
-              <div className="text-[11px] text-slate-500 -mt-1">Keeps your load ratio and wellness baseline from your recent logging, so the break doesn't skew either.</div>
+              <div className="text-[12px] text-slate-500 -mt-1">Keeps your usual load and wellness from your recent logging, so the break doesn't skew either.</div>
               <button onClick={() => resolveGap('rested')} className="w-full py-2 text-slate-400 text-xs font-semibold">
-                I mostly rested: reset my baseline instead
+                I mostly rested: relearn my usual instead
               </button>
             </> : <div className="space-y-2">
               <button onClick={() => resolveGap('trained')}
@@ -2363,7 +2521,7 @@ export default function ClimbingTracker() {
           )}
           {previewMode && (
             <div className="bg-violet-500/10 border border-violet-500/30 rounded-lg px-3 py-2 mb-3 text-center">
-              <span className="text-[10px] text-violet-300 font-semibold">Showing example data, not yours</span>
+              <span className="text-[12px] text-violet-300 font-semibold">Showing example data, not yours</span>
             </div>
           )}
           <DashboardView {...{ dailyData: displayDailyData, ewmaData: displayEwmaData, fingerEWMAData: displayFingerEWMAData, weekOnOffSplit: displayWeekOnOffSplit, datesSorted: displayDatesSorted, assessData: displayAssessData, climbData: displayClimbData }} />
@@ -2377,8 +2535,8 @@ export default function ClimbingTracker() {
       </main>
       <nav className="fixed bottom-0 left-0 right-0 bg-slate-950/95 backdrop-blur-xl border-t border-slate-800/50 z-50">
         <div className="max-w-2xl mx-auto flex">
-          {navTabs.map(t => <button key={t.id} onClick={() => setTab(t.id)} className={`flex-1 py-2.5 flex flex-col items-center gap-0.5 transition-colors ${tab === t.id ? "text-sky-400" : "text-slate-600 hover:text-slate-400"}`}><t.icon size={20} strokeWidth={tab === t.id ? 2.5 : 1.5} /><span className="text-[10px] font-medium">{t.label}</span></button>)}
-          {authReady && isAdmin && <button onClick={() => setTab("coach")} className={`flex-1 py-2.5 flex flex-col items-center gap-0.5 transition-colors ${tab === "coach" ? "text-sky-400" : "text-slate-600 hover:text-slate-400"}`}><Users size={20} strokeWidth={tab === "coach" ? 2.5 : 1.5} /><span className="text-[10px] font-medium">Coach</span></button>}
+          {navTabs.map(t => <button key={t.id} onClick={() => setTab(t.id)} className={`flex-1 py-2.5 flex flex-col items-center gap-0.5 transition-colors ${tab === t.id ? "text-sky-400" : "text-slate-600 hover:text-slate-400"}`}><t.icon size={20} strokeWidth={tab === t.id ? 2.5 : 1.5} /><span className="text-[12px] font-medium">{t.label}</span></button>)}
+          {authReady && isAdmin && <button onClick={() => setTab("coach")} className={`flex-1 py-2.5 flex flex-col items-center gap-0.5 transition-colors ${tab === "coach" ? "text-sky-400" : "text-slate-600 hover:text-slate-400"}`}><Users size={20} strokeWidth={tab === "coach" ? 2.5 : 1.5} /><span className="text-[12px] font-medium">Coach</span></button>}
         </div>
       </nav>
       {showProfileEdit && <ProfileSetupScreen profile={profile} setProfile={setProfile} settings={settings} userId={userId} onClose={() => setShowProfileEdit(false)} />}
@@ -2413,7 +2571,7 @@ function nudgeVariants({ profile, assessData, settings }) {
   return {
     'rest-high-load': [
       { text: `Load has been running hot for several days. Full rest today lets adaptation catch up. Aim for ${Math.round(bwKg * 1.6)}g (1.6g/kg × ${Math.round(bwKg)}kg) protein today to support tissue repair.${bwSource}`, citation: 'Morton et al. (2018), Br J Sports Med' },
-      { text: `EWMA ratio is elevated and markers are flagged. A rest day now returns more than another session. Target ${Math.round(bwKg * 1.6)}g (1.6g/kg × ${Math.round(bwKg)}kg) protein distributed across meals today.${bwSource}`, citation: 'Morton et al. (2018), Br J Sports Med' },
+      { text: `Your recent load is well above your normal, and several things are worse than usual. A rest day now returns more than another session. Target ${Math.round(bwKg * 1.6)}g (1.6g/kg × ${Math.round(bwKg)}kg) protein distributed across meals today.${bwSource}`, citation: 'Morton et al. (2018), Br J Sports Med' },
     ],
     'hydration-hot-conditions': [
       { text: `Hot conditions flagged. Daily fluid baseline: ${hydrationBaseline}ml (${Math.round(bwKg)}kg × ${mlPerKg}ml/kg). Add 500–750ml per hour of climbing on top of that.${bwSource}`, citation: 'Sawka et al. (2007), Med Sci Sports Ex' },
@@ -2428,20 +2586,18 @@ function nudgeVariants({ profile, assessData, settings }) {
       { text: `Don't let protein intake drop on rest days — connective tissue repair is most active now. ${Math.round(bwKg * 0.4)}g (0.4g/kg × ${Math.round(bwKg)}kg) per meal is the target dose.${bwSource}`, citation: 'Stokes et al. (2018), Nutrients' },
     ],
     'rest-deload': [
-      { text: `Load is below your usual baseline. Good time to catch up on sleep debt and keep protein consistent at ${Math.round(bwKg * 1.6)}g (1.6g/kg × ${Math.round(bwKg)}kg) daily.${bwSource}`, citation: 'Watson (2017), Curr Sports Med Reports' },
+      { text: `Load is below your normal. Good time to catch up on sleep debt and keep protein consistent at ${Math.round(bwKg * 1.6)}g (1.6g/kg × ${Math.round(bwKg)}kg) daily.${bwSource}`, citation: 'Watson (2017), Curr Sports Med Reports' },
       { text: `You're in a lighter load phase. Prioritise 8–9h sleep and consistent protein (${Math.round(bwKg * 1.6)}g/day, 1.6g/kg × ${Math.round(bwKg)}kg) — deload weeks are where training blocks are consolidated.${bwSource}`, citation: 'Watson (2017), Curr Sports Med Reports' },
     ],
     'rest-low-sleep': [
       { text: `Short sleep logged. Grip strength, reaction time, and injury resilience all decline measurably with sleep debt. Consider reducing intensity rather than volume today.`, citation: 'Watson (2017), Curr Sports Med Reports' },
       { text: `Sleep debt affects grip and decision-making on the wall more than most athletes expect. A technique-focused session is a better return than pushing hard on short rest.`, citation: 'Watson (2017), Curr Sports Med Reports' },
     ],
-    'nutrition-carb-window': [
-      { text: `Heavy session yesterday. Carbohydrate replenishment window is 0–24h — target ${Math.round(bwKg * 1.0)}–${Math.round(bwKg * 1.2)}g carbs today (1.0–1.2g/kg × ${Math.round(bwKg)}kg).${bwSource}`, citation: 'Burke et al. (2011), J Sports Sciences' },
-      { text: `Yesterday's load drew down glycogen stores. Today's carb intake (${Math.round(bwKg * 1.0)}–${Math.round(bwKg * 1.2)}g, 1.0–1.2g/kg × ${Math.round(bwKg)}kg) matters more than usual for tomorrow's session quality.${bwSource}`, citation: 'Burke et al. (2011), J Sports Sciences' },
-    ],
+    // The old carb tip gave an hourly recovery rate (1.0–1.2 g/kg/h) as a whole day's target,
+    // several times too low. Removed until it's rewritten from daily guidelines.
     'hydration-load-spike': [
-      { text: `Training load trending above baseline. Daily fluid target: ${hydrationBaseline}ml (${Math.round(bwKg)}kg × ${mlPerKg}ml/kg) minimum.${bwSource}`, citation: 'Sawka et al. (2007), Med Sci Sports Ex' },
-      { text: `Load is above your usual baseline. Keep fluid intake at ${hydrationBaseline}ml/day (${Math.round(bwKg)}kg × ${mlPerKg}ml/kg) — don't let hydration stay flat while volume climbs.${bwSource}`, citation: 'Judelson et al. (2007), Sports Medicine' },
+      { text: `Training load is above your normal. Daily fluid target: ${hydrationBaseline}ml (${Math.round(bwKg)}kg × ${mlPerKg}ml/kg) minimum.${bwSource}`, citation: 'Sawka et al. (2007), Med Sci Sports Ex' },
+      { text: `Load is above your normal. Keep fluid intake at ${hydrationBaseline}ml/day (${Math.round(bwKg)}kg × ${mlPerKg}ml/kg) — don't let hydration stay flat while volume climbs.${bwSource}`, citation: 'Judelson et al. (2007), Sports Medicine' },
     ],
   };
 }
@@ -2461,10 +2617,6 @@ function getNudge({ readiness, todayEWMA, day, dailyData, datesSorted, selectedD
     { key: 'nutrition-rest-day',    active: day.sessions?.length > 0 && day.sessions.every(s => s.sessionType === "Rest") },
     { key: 'rest-deload',           active: todayEWMA.chronic > 0 && todayEWMA.ratio < 0.7 },
     { key: 'rest-low-sleep',        active: Number(day.sleepDuration) > 0 && Number(day.sleepDuration) < 6 },
-    { key: 'nutrition-carb-window', active: (() => {
-        const yesterday = datesSorted[datesSorted.indexOf(selectedDate) - 1];
-        return yesterday && (dailyData[yesterday]?.sessionLoad || 0) > 300;
-      })() },
     { key: 'hydration-load-spike',  active: todayEWMA.ratio > 1.1 && todayEWMA.acute > todayEWMA.chronic },
   ];
   for (const { key, active } of triggers) {
@@ -2538,7 +2690,8 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
     setDailyData(prev => {
       const d = prev[selectedDate] || emptyDay();
       const sessions = [...(d.sessions?.length > 0 ? d.sessions : daySessions)].filter((_, i) => i !== idx);
-      return { ...prev, [selectedDate]: { ...d, sessions } };
+      // Clear the oldest one-session-per-day fields too, or the removed session would come back.
+      return { ...prev, [selectedDate]: withLoad({ ...d, sessions, sessionType: "", sessionDuration: "", sessionRPE: "" }) };
     });
   };
   const logRestDay = () => {
@@ -2553,72 +2706,69 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
         <button onClick={() => shiftDate(-1)} className="p-2 rounded-lg hover:bg-slate-800"><ChevronLeft size={20} className="text-slate-400" /></button>
         <div className="flex items-center gap-2">
           <div className="text-center"><div className="text-lg font-bold">{isToday ? "Today" : fmtDate(selectedDate)}</div>{isToday && <div className="text-xs text-slate-500">{fmtDate(selectedDate)}</div>}</div>
-          {!isToday && <button onClick={() => setSelectedDate(todayStr())} className="px-2 py-0.5 text-[10px] text-sky-400 border border-sky-500/30 rounded-lg hover:bg-sky-500/10 transition-all">Today</button>}
+          {!isToday && <button onClick={() => setSelectedDate(todayStr())} className="px-2 py-0.5 text-[12px] text-sky-400 border border-sky-500/30 rounded-lg hover:bg-sky-500/10 transition-all">Today</button>}
         </div>
         <button onClick={() => shiftDate(1)} className="p-2 rounded-lg hover:bg-slate-800"><ChevronRight size={20} className="text-slate-400" /></button>
       </div>
       <Card className={`border-l-4 ${readiness.color === "green" ? "border-l-emerald-500" : readiness.color === "yellow" ? "border-l-amber-500" : readiness.color === "red" ? "border-l-red-500" : "border-l-slate-600"}`}>
         <div className="flex items-center justify-between">
           <div className="flex-1">
-            <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1">Readiness</div>
+            <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-1">Readiness</div>
             <div className={`text-sm font-semibold ${readiness.color === "green" ? "text-emerald-400" : readiness.color === "yellow" ? "text-amber-400" : readiness.color === "red" ? "text-red-400" : "text-slate-200"}`}>
               {readiness.summary}
             </div>
             {readiness.items?.length > 0 && (
-              <div className={`text-[10px] italic mt-1 ${readiness.color === "red" ? "text-red-400" : "text-amber-400"}`}>
+              <div className={`text-[12px] italic mt-1 ${readiness.color === "red" ? "text-red-400" : "text-amber-400"}`}>
                 • {readiness.items.map((item, i) => (
                   <span key={i}>{i > 0 && " · "}
-                    {item.fullLabel
-                      ? item.label
-                      : `${item.label} ${item.arrow} ${item.z !== null ? `(${item.z > 0 ? "+" : ""}${item.z} SD)` : item.pct !== null ? `(${item.pct}%)` : ""}`
-                    }
+                    {item.fullLabel ? item.label : `${usualText(item)}${item.pct != null ? ` (${item.pct}%)` : ""}`}
                   </span>
                 ))}
               </div>
             )}
             {readiness.positiveItems?.length > 0 && (
-              <div className="text-[10px] text-emerald-500 mt-1">
+              <div className="text-[12px] text-emerald-500 mt-1">
                 • {readiness.positiveItems.map((item, i) => (
-                  <span key={i}>{i > 0 && " · "}{item.label} {item.arrow} (+{item.z} SD)</span>
+                  <span key={i}>{i > 0 && " · "}{usualText(item)}</span>
                 ))}
               </div>
             )}
             {positiveCues?.length > 0 && (
               <div className="mt-2 space-y-0.5">
                 {positiveCues.map((cue, i) => (
-                  <div key={i} className="text-[10px] text-emerald-500">• {cue.text}</div>
+                  <div key={i} className="text-[12px] text-emerald-500">• {cue.text}</div>
                 ))}
               </div>
             )}
           </div>
           <div className="text-right space-y-1 ml-3">
-            <div className="text-[10px] text-slate-500">Wellness</div>
+            <div className="text-[12px] text-slate-500">Wellness</div>
             <div className="text-xl font-bold font-mono">{wellnessCount === 6 ? wellnessTotal : "—"}<span className="text-sm text-slate-600">/60</span></div>
             {sessionLoad > 0 && <>
-              <div className="text-[10px] text-slate-500 mt-2">Total Load</div>
-              <div className="text-lg font-bold text-sky-400 font-mono">{sessionLoad}<span className="text-xs text-slate-600"> AU</span></div>
+              <div className="text-[12px] text-slate-500 mt-2">Load today</div>
+              <div className="text-lg font-bold text-sky-400 font-mono">{sessionLoad}</div>
               {fingerLoad > 0 && fingerLoad < sessionLoad && <>
-                <div className="text-[10px] text-slate-500 mt-1">Finger Load</div>
-                <div className="text-sm font-bold text-amber-400 font-mono">{fingerLoad}<span className="text-xs text-slate-600"> AU</span></div>
+                <div className="text-[12px] text-slate-500 mt-1">Finger load</div>
+                <div className="text-sm font-bold text-amber-400 font-mono">{fingerLoad}</div>
               </>}
             </>}
           </div>
         </div>
         {inBaselineWindow && (
-          <div className="mt-2.5 text-[10px] text-slate-500 flex items-center gap-1.5">
+          <div className="mt-2.5 text-[12px] text-slate-500 flex items-center gap-1.5">
             <Loader size={10} className="animate-spin" />
             {readiness.isBaseline
-              ? <>Baseline: day {readiness.baselineDay}/{BASELINE_DAYS} — flags improve with more data</>
-              : <>Rebuilding baseline: day {gapBaselineDay}/14</>}
+              ? <>Learning your usual: day {readiness.baselineDay} of {BASELINE_DAYS}</>
+              : <>Relearning your usual after the break: day {gapBaselineDay} of 14</>}
           </div>
         )}
-        {!inBaselineWindow && (
-          <div className="mt-1.5 text-[10px] text-slate-600">
-            {readiness.baselineDay} days of data to establish baseline
+        {!inBaselineWindow && readiness.baselineDay > 0 && (
+          <div className="mt-1.5 text-[12px] text-slate-600">
+            Your usual is based on {readiness.baselineDay} days of check-ins
           </div>
         )}
         {restPattern.daysSinceFullRest > 2 && (
-          <div className={`mt-2 text-[10px] flex items-center justify-between ${
+          <div className={`mt-2 text-[12px] flex items-center justify-between ${
             restPattern.deviation >= 3 ? "text-red-400" :
             restPattern.deviation >= 1 ? "text-amber-400" :
             "text-slate-400"
@@ -2635,24 +2785,23 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
         {/* State 1a: Day 1 of deload — orientation card */}
         {deloadStatus.isCurrentDeload && deloadStatus.deloadDayNumber === 1 && (
           <div className="mt-2">
-            <div className="text-[10px] text-violet-400 font-semibold mb-2">Deload week started · Day 1 of 7</div>
+            <div className="text-[12px] text-violet-400 font-semibold mb-2">Deload week started · Day 1 of 7</div>
             <div className="bg-slate-900/40 rounded-lg p-3 space-y-2">
-              <div className="text-[10px] text-slate-400 font-semibold mb-1">What to aim for this week:</div>
-              {/* AU estimates are approximate — ratio is the primary signal */}
+              <div className="text-[12px] text-slate-400 font-semibold mb-1">What to aim for this week:</div>
               <div className="flex justify-between text-xs">
                 <span className="text-slate-400">Full deload</span>
-                <span className="text-slate-300">ratio &lt; 0.6 · ~{Math.round(deloadStatus.chronicLoad * 0.6 * 7)} AU or less</span>
+                <span className="text-slate-300">under 60% of normal · about {Math.round(deloadStatus.chronicLoad * 0.6 * 7)} or less</span>
               </div>
               <div className="flex justify-between text-xs">
                 <span className="text-slate-400">Moderate deload</span>
-                <span className="text-slate-300">ratio 0.6–0.8 · ~{Math.round(deloadStatus.chronicLoad * 0.6 * 7)}–{Math.round(deloadStatus.chronicLoad * 0.8 * 7)} AU</span>
+                <span className="text-slate-300">60–80% of normal · about {Math.round(deloadStatus.chronicLoad * 0.6 * 7)}–{Math.round(deloadStatus.chronicLoad * 0.8 * 7)}</span>
               </div>
               <div className="pt-1.5 border-t border-slate-700/30 space-y-1">
                 <div className="flex justify-between text-xs">
                   <span className="text-slate-500">Your recent weekly average</span>
-                  <span className="text-slate-400 font-mono">~{deloadStatus.last4WeeksAvg} AU</span>
+                  <span className="text-slate-400 font-mono">{deloadStatus.last4WeeksAvg}</span>
                 </div>
-                <div className="text-[10px] text-slate-600 mt-1">Ratio will drop gradually as the week progresses. Expect to see it fall from day 3 onwards.</div>
+                <div className="text-[12px] text-slate-600 mt-1">Recent load drops gradually through the week. Expect to see it fall from day 3 onwards.</div>
               </div>
             </div>
           </div>
@@ -2660,7 +2809,7 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
         {/* State 1b: Days 2–7 of deload — progress tracker */}
         {deloadStatus.isCurrentDeload && deloadStatus.deloadDayNumber > 1 && (
           <div className="mt-2">
-            <div className="flex items-center justify-between text-[10px] mb-1.5">
+            <div className="flex items-center justify-between text-[12px] mb-1.5">
               <span className="text-violet-400 font-semibold">
                 Deload week · Day {deloadStatus.deloadDayNumber} of 7
               </span>
@@ -2680,14 +2829,14 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
             </div>
             <div className="bg-slate-900/40 rounded-lg p-2.5 space-y-1.5">
               <div className="flex justify-between text-xs">
-                <span className="text-slate-400">Current ratio</span>
+                <span className="text-slate-400">Recent load vs your normal</span>
                 <span className={`font-mono font-bold ${
                   deloadStatus.ratio < 0.6 ? 'text-emerald-400' :
                   deloadStatus.ratio < 0.8 ? 'text-sky-400' :
                   deloadStatus.ratio <= 1.0 ? 'text-amber-400' :
                   'text-red-400'
                 }`}>
-                  {deloadStatus.ratio}
+                  {vsNormal(deloadStatus.ratio)}
                   {deloadStatus.deloadLabel && (
                     <span className="text-slate-500 font-normal ml-1.5">({deloadStatus.deloadLabel})</span>
                   )}
@@ -2695,20 +2844,20 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
               </div>
               <div className="flex justify-between text-xs">
                 <span className="text-slate-400">Weekly load so far</span>
-                <span className="font-mono text-slate-300">{deloadStatus.currentWeekLoad} AU</span>
+                <span className="font-mono text-slate-300">{deloadStatus.currentWeekLoad}</span>
               </div>
               <div className="flex justify-between text-xs">
                 <span className="text-slate-400">Recent weekly average</span>
-                <span className="font-mono text-slate-500">~{deloadStatus.last4WeeksAvg} AU</span>
+                <span className="font-mono text-slate-500">{deloadStatus.last4WeeksAvg}</span>
               </div>
               {deloadStatus.daysRemaining > 0 && (
-                <div className="text-[10px] text-slate-600">
+                <div className="text-[12px] text-slate-600">
                   {deloadStatus.daysRemaining} day{deloadStatus.daysRemaining !== 1 ? 's' : ''} remaining
                 </div>
               )}
               {deloadStatus.ratioNotReducedYet && (
-                <div className="text-[10px] text-slate-500 mt-1">
-                  Ratio will drop gradually as load reduces. Expect to see it fall from day 3 onwards.
+                <div className="text-[12px] text-slate-500 mt-1">
+                  Recent load drops gradually. Expect to see it fall from day 3 onwards.
                 </div>
               )}
             </div>
@@ -2719,10 +2868,10 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
           deloadStatus.weeksSinceDeload !== null &&
           deloadStatus.weeksSinceDeload >= 4 &&
           deloadStatus.weeksSinceDeload < 7 && (
-          <div className="mt-2 text-[10px] text-amber-400">
+          <div className="mt-2 text-[12px] text-amber-400">
             {deloadStatus.weeksSinceDeload} weeks since your last reduced week — if you're planning a deload soon, mark it below
             {deloadStatus.deloadTargetLow > 0 && (
-              <span className="text-slate-600"> · target {deloadStatus.deloadTargetLow}–{deloadStatus.deloadTargetHigh} AU</span>
+              <span className="text-slate-600"> · target {deloadStatus.deloadTargetLow}–{deloadStatus.deloadTargetHigh}</span>
             )}
           </div>
         )}
@@ -2730,10 +2879,10 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
         {!deloadStatus.isCurrentDeload &&
           deloadStatus.weeksSinceDeload !== null &&
           deloadStatus.weeksSinceDeload >= 7 && (
-          <div className="mt-2 text-[10px] text-red-400">
+          <div className="mt-2 text-[12px] text-red-400">
             7+ weeks without a reduced week — worth considering a deload if your training cycle allows
             {deloadStatus.deloadTargetLow > 0 && (
-              <span className="text-slate-600"> · target {deloadStatus.deloadTargetLow}–{deloadStatus.deloadTargetHigh} AU</span>
+              <span className="text-slate-600"> · target {deloadStatus.deloadTargetLow}–{deloadStatus.deloadTargetHigh}</span>
             )}
           </div>
         )}
@@ -2751,27 +2900,30 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
                 : [...weeks, selectedDate];
               setProfile(p => ({ ...p, deloadWeeks: updated }));
             }}
-            className="mt-1 text-[10px] text-sky-400 hover:text-sky-300 font-semibold">
+            className="mt-1 text-[12px] text-sky-400 hover:text-sky-300 font-semibold">
             Mark this week as deload →
           </button>
         )}
         {nudge && (
           <div className="mt-3 pt-3 border-t border-slate-700/30">
-            <div className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${nudge.category === "Hydration" ? "text-sky-400" : nudge.category === "Nutrition" ? "text-amber-400" : "text-violet-400"}`}>{nudge.icon} {nudge.category}</div>
-            <div className="text-[10px] text-slate-400 leading-relaxed">{nudge.text}</div>
-            <div className="text-[10px] text-slate-600 mt-0.5 italic">{nudge.citation}</div>
+            <div className={`text-[12px] font-bold uppercase tracking-wider mb-1 ${nudge.category === "Hydration" ? "text-sky-400" : nudge.category === "Nutrition" ? "text-amber-400" : "text-violet-400"}`}>{nudge.icon} {nudge.category}</div>
+            <div className="text-[12px] text-slate-400 leading-relaxed">{nudge.text}</div>
+            <div className="text-[12px] text-slate-600 mt-0.5 italic">{nudge.citation}</div>
           </div>
         )}
-        {todayEWMA.chronic > 0 && <div className="mt-3 pt-3 border-t border-slate-700/30 flex gap-4 text-xs">
-          <div><span className="text-slate-500">Acute </span><span className="font-mono font-bold text-sky-400">{todayEWMA.acute}</span></div>
-          <div><span className="text-slate-500">Chronic </span><span className="font-mono font-bold text-slate-300">{todayEWMA.chronic}</span></div>
-          <div><span className="text-slate-500">Ratio </span><span className={`font-mono font-bold ${todayEWMA.ratio > 1.3 ? "text-amber-400" : todayEWMA.ratio < 0.8 ? "text-sky-400" : "text-emerald-400"}`}>{todayEWMA.ratio}</span></div>
+        {todayEWMA.chronic > 0 && <div className="mt-3 pt-3 border-t border-slate-700/30">
+          <div className="grid grid-cols-3 gap-2 text-center">
+            {[["This week", Math.round(todayEWMA.acute), "text-sky-400"], ["Your normal", Math.round(todayEWMA.chronic), "text-slate-300"], ["Difference", vsNormal(todayEWMA.ratio), "text-slate-200"]].map(([l, v, c]) => (
+              <div key={l}><div className="text-[12px] text-slate-500">{l}</div><div className={`font-mono font-bold text-sm ${c}`}>{v}</div></div>
+            ))}
+          </div>
+          <div className="text-[12px] text-slate-600 mt-1.5 text-center">Average daily load (minutes × effort)</div>
         </div>}
       </Card>
       {true && <>
         {/* Quick wellness */}
         <Card>
-          <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-4">Wellness <span className="text-slate-600">(1=poor, 10=excellent)</span></div>
+          <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-4">Wellness <span className="text-slate-600">(1=poor, 10=excellent)</span></div>
           <div className="space-y-4">
             <WellnessRow label="Sleep Quality" value={day.sleepQuality} onChange={v => updateDay(selectedDate, "sleepQuality", v)} lowLabel="Terrible" highLabel="Excellent" />
             <SleepSlider value={day.sleepDuration} onChange={v => updateDay(selectedDate, "sleepDuration", v)} />
@@ -2785,11 +2937,11 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
             <Input label="Morning HRV (ms, optional)" value={day.hrv} onChange={v => updateDay(selectedDate, "hrv", v)} type="number" placeholder="e.g., 65" />
           </div>
           <div className="mt-4 pt-3 border-t border-slate-700/30">
-            <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Today's Conditions <span className="text-slate-600">(optional)</span></label>
+            <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Today's Conditions <span className="text-slate-600">(optional)</span></label>
             <div className="flex gap-1 bg-slate-900/60 rounded-lg p-0.5 border border-slate-700/40">
               {["Hot", "Warm", "Cool", "Cold"].map(opt => (
                 <button key={opt} onClick={() => updateDay(selectedDate, "conditions", day.conditions === opt ? "" : opt)}
-                  className={`flex-1 py-1.5 px-1 rounded-md text-[10px] font-semibold transition-all ${day.conditions === opt ? `${CONDITION_COLORS[opt]} border` : "text-slate-500 hover:text-slate-300"}`}>{opt}</button>
+                  className={`flex-1 py-1.5 px-1 rounded-md text-[12px] font-semibold transition-all ${day.conditions === opt ? `${CONDITION_COLORS[opt]} border` : "text-slate-500 hover:text-slate-300"}`}>{opt}</button>
               ))}
             </div>
           </div>
@@ -2797,12 +2949,12 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
 
         {/* Quick session */}
         <Card>
-          <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Session</div>
+          <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Session</div>
           {daySessions.length === 0 && (
             <div className="space-y-2">
               <div className="flex gap-2 flex-wrap">
                 {["Bouldering — Power", "Sport Climbing — Rope", "Hangboard", "Conditioning"].map(t => (
-                  <button key={t} onClick={() => quickAddSession(t)} className="px-3 py-1.5 bg-slate-900/60 border border-slate-700/40 rounded-lg text-[10px] text-slate-400 hover:text-sky-400 hover:border-sky-500/30 transition-all">{t.split(" — ")[0]}</button>
+                  <button key={t} onClick={() => quickAddSession(t)} className="px-3 py-1.5 bg-slate-900/60 border border-slate-700/40 rounded-lg text-[12px] text-slate-400 hover:text-sky-400 hover:border-sky-500/30 transition-all">{t.split(" — ")[0]}</button>
                 ))}
               </div>
               <button onClick={logRestDay} className="w-full py-2 bg-slate-900/40 border border-slate-700/30 rounded-lg text-xs text-slate-500 hover:text-emerald-400 hover:border-emerald-500/30 transition-all">Rest Day</button>
@@ -2813,24 +2965,24 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
             return <div key={idx} className={`${idx > 0 ? "mt-3 pt-3 border-t border-slate-700/30" : ""}`}>
               <div className="flex items-center justify-between mb-2">
                 <Select value={sess.sessionType} onChange={v => quickUpdateSession(idx, "sessionType", v)} options={SESSION_TYPES} placeholder="Type..." className="flex-1" />
-                {daySessions.length > 1 && <button onClick={() => quickRemoveSession(idx)} className="ml-2 text-red-400/40 hover:text-red-400"><Trash2 size={14} /></button>}
+                {<button onClick={() => quickRemoveSession(idx)} aria-label="Remove session" className="ml-1 p-2 text-red-400/70 hover:text-red-400"><Trash2 size={14} /></button>}
               </div>
-              {sess.sessionType !== "Rest" && <div className="flex gap-2 items-end">
-                <Input label="Min" value={sess.sessionDuration} onChange={v => quickUpdateSession(idx, "sessionDuration", v)} type="number" step="10" className="flex-1" />
-                <Input label="RPE" value={sess.sessionRPE} onChange={v => quickUpdateSession(idx, "sessionRPE", v)} onBlur={v => quickUpdateSession(idx, "sessionRPE", v === "" ? "" : String(Math.min(10, Math.max(1, Number(v) || 1))))} type="number" inputMode="numeric" min="1" max="10" className="flex-1" />
+              {sess.sessionType !== "Rest" && <div className="grid grid-cols-3 gap-2 items-end">
+                <Input label="Min" value={sess.sessionDuration} onChange={v => quickUpdateSession(idx, "sessionDuration", v)} type="number" step="10" className="min-w-0" />
+                <Input label="RPE" value={sess.sessionRPE} onChange={v => quickUpdateSession(idx, "sessionRPE", v)} onBlur={v => quickUpdateSession(idx, "sessionRPE", v === "" ? "" : String(Math.min(10, Math.max(1, Number(v) || 1))))} type="number" inputMode="numeric" min="1" max="10" className="min-w-0" />
                 {OUTDOOR_SESSION_TYPES.has(sess.sessionType) && <div className="flex flex-col gap-1 pb-0.5">
-                  <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Outdoor</label>
+                  <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider">Outdoor</label>
                   <button onClick={() => quickUpdateSession(idx, "outdoor", !sess.outdoor)}
                     className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-all border ${sess.outdoor ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-lg shadow-emerald-500/10" : "bg-slate-900/60 text-slate-500 border-slate-600/50 hover:border-slate-500"}`}>
                     {sess.outdoor ? <><Check size={12} /> Yes</> : "No"}
                   </button>
                 </div>}
-                {sLoad > 0 && <div className="pb-2 text-sm font-bold text-sky-400 font-mono whitespace-nowrap">{sLoad} AU</div>}
+                {sLoad > 0 && <div className="col-span-3 flex justify-between text-xs"><span className="text-slate-500">Load</span><span className="font-bold text-sky-400 font-mono">{sLoad}</span></div>}
               </div>}
             </div>;
           })}
           {daySessions.length > 0 && daySessions[0].sessionType !== "Rest" && (
-            <button onClick={() => quickAddSession("")} className="mt-2 w-full py-1.5 text-[10px] text-slate-500 hover:text-sky-400 transition-all">+ Another session</button>
+            <button onClick={() => quickAddSession("")} className="mt-2 w-full py-1.5 text-[12px] text-slate-500 hover:text-sky-400 transition-all">+ Another session</button>
           )}
           {daySessions.length > 0 && daySessions[0]?.sessionType !== "Rest" && (
             <button
@@ -2848,7 +3000,7 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
                   : [...weeks, selectedDate];
                 setProfile(p => ({ ...p, deloadWeeks: updated }));
               }}
-              className={`mt-2 w-full py-1.5 rounded-lg text-[10px] font-semibold transition-all border ${
+              className={`mt-2 w-full py-1.5 rounded-lg text-[12px] font-semibold transition-all border ${
                 (profile?.deloadWeeks || []).some(startDate => {
                   const diff = Math.round((new Date(selectedDate + 'T12:00:00') - new Date(startDate + 'T12:00:00')) / 86400000);
                   return diff >= 0 && diff <= 6;
@@ -2864,7 +3016,7 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
                 : "Mark this as a deload week"}
             </button>
           )}
-          {sessionLoad > 0 && daySessions.length > 1 && <div className="mt-2 flex justify-between text-xs"><span className="text-slate-500">Total</span><span className="font-bold text-sky-400 font-mono">{sessionLoad} AU</span></div>}
+          {sessionLoad > 0 && daySessions.length > 1 && <div className="mt-2 flex justify-between text-xs"><span className="text-slate-500">Total</span><span className="font-bold text-sky-400 font-mono">{sessionLoad}</span></div>}
         </Card>
       </>}
 
@@ -2877,7 +3029,7 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
         </button>
         <button onClick={() => setShowForceInfo(p => !p)}
           className="text-slate-600 hover:text-slate-400 transition-all">
-          <span className="text-[11px] border border-slate-600 rounded-full w-4 h-4 inline-flex items-center justify-center">i</span>
+          <span className="text-[12px] border border-slate-600 rounded-full w-4 h-4 inline-flex items-center justify-center">i</span>
         </button>
       </div>
       {showForceInfo && (
@@ -2888,7 +3040,7 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
             <div className="text-sm font-bold text-slate-200">When to take force readings</div>
             <div className="space-y-3">
               <div>
-                <div className="text-[10px] font-bold text-sky-400 uppercase tracking-wider mb-1">Morning</div>
+                <div className="text-[12px] font-bold text-sky-400 uppercase tracking-wider mb-1">Morning</div>
                 <div className="text-xs text-slate-400">Today tab — Force Marker section</div>
               </div>
               <div className="flex items-center gap-3">
@@ -2898,12 +3050,12 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
                 <div className="flex-1 h-px bg-slate-700" />
                 <div className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
               </div>
-              <div className="grid grid-cols-3 gap-2 text-[10px] text-slate-500 text-center">
+              <div className="grid grid-cols-3 gap-2 text-[12px] text-slate-500 text-center">
                 <span>Wake up</span>
                 <span>Post warmup</span>
                 <span>Post session</span>
               </div>
-              <div className="space-y-2 text-[10px] text-slate-400">
+              <div className="space-y-2 text-[12px] text-slate-400">
                 <div><span className="text-sky-400 font-semibold">Wake up:</span> Before coffee or activity — helps us understand your morning readiness state.</div>
                 <div><span className="text-amber-400 font-semibold">Post warmup:</span> After you feel warmed up and ready to start trying hard, take one more reading. This is your session baseline.</div>
                 <div><span className="text-emerald-400 font-semibold">Post session:</span> After your last climb of the day, take a final reading. Comparing this to your morning and warmup numbers helps show how fatiguing your session was.</div>
@@ -2915,14 +3067,14 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
         </div>
       )}
       {showForceMarker && <Card>
-        <p className="text-[10px] text-slate-500 mb-3">
+        <p className="text-[12px] text-slate-500 mb-3">
           When you wake up, before coffee or activity, take a pull on your Tindeq or dynamometer. This helps us understand your morning readiness state.
         </p>
-        <div className="mb-4"><label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Instrument</label><InstrumentToggle value={day.markerType || settings.instrument} onChange={v => updateDay(selectedDate, "markerType", v)} /></div>
+        <div className="mb-4"><label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Instrument</label><InstrumentToggle value={day.markerType || settings.instrument} onChange={v => updateDay(selectedDate, "markerType", v)} /></div>
         {(day.markerType === "Dynamometer") && <ForcePair labelL={`Grip Left (${unit})`} labelR={`Grip Right (${unit})`} valueL={day.gripL} valueR={day.gripR} onChangeL={v => updateDay(selectedDate, "gripL", v)} onChangeR={v => updateDay(selectedDate, "gripR", v)} />}
         {(day.markerType === "Tindeq" || !day.markerType) && <>
-          <div className="mb-3"><label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Grip Position</label><GripPositionToggle gripType={day.tindeqGripType || "Half Crimp"} intensity={day.tindeqIntensity || "Try Hard"} onChangeType={v => updateDay(selectedDate, "tindeqGripType", v)} onChangeIntensity={v => updateDay(selectedDate, "tindeqIntensity", v)} /></div>
-          <ForcePair labelL={`Peak L — ${gripAbbr(day.tindeqGripType || "Half Crimp", day.tindeqIntensity || "Try Hard")} (${unit})`} labelR={`Peak R — ${gripAbbr(day.tindeqGripType || "Half Crimp", day.tindeqIntensity || "Try Hard")} (${unit})`} valueL={day[gripFields("tindeq", day.tindeqGripType, day.tindeqIntensity).L] || ""} valueR={day[gripFields("tindeq", day.tindeqGripType, day.tindeqIntensity).R] || ""} onChangeL={v => updateDay(selectedDate, gripFields("tindeq", day.tindeqGripType, day.tindeqIntensity).L, v)} onChangeR={v => updateDay(selectedDate, gripFields("tindeq", day.tindeqGripType, day.tindeqIntensity).R, v)} />
+          <div className="mb-3"><label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Grip Position</label><GripPositionToggle gripType={day.tindeqGripType || "Half Crimp"} intensity={day.tindeqIntensity || "Try Hard"} onChangeType={v => updateDay(selectedDate, "tindeqGripType", v)} onChangeIntensity={v => updateDay(selectedDate, "tindeqIntensity", v)} /></div>
+          <ForcePair labelL={`Peak left (${unit})`} labelR={`Peak right (${unit})`} valueL={day[gripFields("tindeq", day.tindeqGripType, day.tindeqIntensity).L] || ""} valueR={day[gripFields("tindeq", day.tindeqGripType, day.tindeqIntensity).R] || ""} onChangeL={v => updateDay(selectedDate, gripFields("tindeq", day.tindeqGripType, day.tindeqIntensity).L, v)} onChangeR={v => updateDay(selectedDate, gripFields("tindeq", day.tindeqGripType, day.tindeqIntensity).R, v)} />
         </>}
         {(() => {
           const allDates = Object.keys(dailyData).sort();
@@ -2942,7 +3094,7 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
           const curR = mt === "Tindeq" ? Number(day[gripFields("tindeq", day.tindeqGripType, day.tindeqIntensity).R]) : Number(day.gripR);
           if (!p) return null;
           return <div className="mt-3 bg-slate-900/40 rounded-lg p-3 space-y-1.5">
-            <div className="text-[10px] text-slate-500 uppercase tracking-wider">% of Personal Peak <span className="text-slate-600 normal-case">({mt === "Tindeq" ? intensity : "Dynamometer"})</span></div>
+            <div className="text-[12px] text-slate-500 uppercase tracking-wider">% of Personal Peak <span className="text-slate-600 normal-case">({mt === "Tindeq" ? intensity : "Dynamometer"})</span></div>
             <div className="flex justify-between text-sm"><span className="text-slate-400">Average</span><span className={`font-mono font-bold ${p >= 95 ? "text-emerald-400" : p >= 85 ? "text-sky-400" : p >= 75 ? "text-amber-400" : "text-red-400"}`}>{p}%</span></div>
             {curL > 0 && curR > 0 && <div className="flex gap-4 text-xs text-slate-500">
               <span>L: <span className="font-mono text-slate-300">{curL} {unit}</span></span>
@@ -2968,7 +3120,7 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
             <div className="mt-3 bg-slate-900/40 rounded-lg p-3">
               <div className="flex items-center gap-2 mb-1">
                 <div className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                <span className="text-[10px] text-emerald-400 font-semibold">Morning marker logged</span>
+                <span className="text-[12px] text-emerald-400 font-semibold">Morning marker logged</span>
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-400">Today: {Math.round(curAvg * 10) / 10} {unit}</span>
@@ -2983,7 +3135,7 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
         })()}
         <div className="mt-4 pt-3 border-t border-slate-700/30">
           <Input label="Morning HRV (ms, optional)" value={day.hrv} onChange={v => updateDay(selectedDate, "hrv", v)} type="number" placeholder="e.g., 65" />
-          <p className="text-[10px] text-slate-600 mt-1">From Polar, Garmin, Apple Watch, or HRV4Training</p>
+          <p className="text-[12px] text-slate-600 mt-1">From Polar, Garmin, Apple Watch, or HRV4Training</p>
         </div>
       </Card>}
     </div>
@@ -3030,7 +3182,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
     });
     setDailyData(prev => {
       const d = prev[date]; if (!d) return prev;
-      return { ...prev, [date]: { ...d, sessions: (d.sessions || []).map(x => x.liveSessionId === oldLs.id ? { ...x, sessionRPE: String(next.sessionRPE), sessionDuration: next.summary?.typeMin?.[x.sessionType] != null ? String(next.summary.typeMin[x.sessionType]) : x.sessionDuration } : x) } };
+      return { ...prev, [date]: withLoad({ ...d, sessions: (d.sessions || []).map(x => x.liveSessionId === oldLs.id ? { ...x, sessionRPE: String(next.sessionRPE), sessionDuration: next.summary?.typeMin?.[x.sessionType] != null ? String(next.summary.typeMin[x.sessionType]) : x.sessionDuration } : x) }) };
     });
   };
   const deleteLiveSession = (ls) => {
@@ -3041,7 +3193,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
     });
     setDailyData(prev => {
       const d = prev[date]; if (!d) return prev;
-      return { ...prev, [date]: { ...d, sessions: (d.sessions || []).filter(x => x.liveSessionId !== ls.id) } };
+      return { ...prev, [date]: withLoad({ ...d, sessions: (d.sessions || []).filter(x => x.liveSessionId !== ls.id) }) };
     });
   };
 
@@ -3102,8 +3254,10 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
 
   const duplicateClimb = (idx) => {
     const source = dc.climbs[idx];
+    const climbKey = source.climbKey || `m_${Date.now()}`; // links the two rows as tries on one climb
     const newClimb = {
       ...emptyClimb(),
+      climbKey,
       type: source.type,
       gradeSport: source.gradeSport,
       gradeBoulder: source.gradeBoulder,
@@ -3113,7 +3267,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
       attempts: source.attempts ? String(Number(source.attempts) + 1) : '2',
     };
     const insertIdx = idx + 1;
-    const updatedClimbs = [...dc.climbs];
+    const updatedClimbs = dc.climbs.map((c, i) => i === idx ? { ...c, climbKey } : c);
     updatedClimbs.splice(insertIdx, 0, newClimb);
     updateDC('climbs', updatedClimbs);
     if (dupUndoTimeout) clearTimeout(dupUndoTimeout);
@@ -3179,6 +3333,8 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
       return { ...prev, [selectedDate]: { ...current, climbs: nc } };
     });
   };
+
+  const forceText = (l, r) => [l && `Left ${l}`, r && `Right ${r}`].filter(Boolean).join(" · ") + (l || r ? ` ${unit}` : "");
 
   const getFatigueColor = (pct) => {
     if (pct === null || pct === undefined) return 'text-slate-400';
@@ -3275,20 +3431,12 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
   }, [climbData]);
 
   const allProjects = useMemo(() => {
-    const projectMap = {};
-    Object.entries(climbData).forEach(([date, ddc]) => {
-      (ddc.climbs || []).forEach(c => {
-        if (!c.isProject || !c.route) return;
-        const key = c.route;
-        if (!projectMap[key]) {
-          projectMap[key] = { name: c.route, grade: c.gradeBoulder || c.gradeSport || '', type: c.type || '', firstDate: date, lastDate: date, attempts: 0, sent: false };
-        }
-        projectMap[key].attempts++;
-        if (date > projectMap[key].lastDate) projectMap[key].lastDate = date;
-        if (c.sent) projectMap[key].sent = true;
-      });
+    const byName = {};
+    uniqueClimbs(climbData).filter(c => c.isProject && c.route).forEach(c => {
+      const p = byName[c.route.toLowerCase()] ||= { name: c.route, grade: "", type: c.type, firstDate: c.first, lastDate: c.last, attempts: 0, sent: false };
+      p.grade = c.grade || p.grade; p.attempts += c.tries; p.lastDate = c.last; p.sent = p.sent || c.sent;
     });
-    return Object.values(projectMap).filter(p => !p.sent).sort((a, b) => b.lastDate.localeCompare(a.lastDate));
+    return Object.values(byName).filter(p => !p.sent).sort((a, b) => b.lastDate.localeCompare(a.lastDate));
   }, [climbData]);
 
   return (
@@ -3297,7 +3445,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
         <button onClick={() => shiftDate(-1)} className="p-2 rounded-lg hover:bg-slate-800"><ChevronLeft size={20} className="text-slate-400" /></button>
         <div className="flex items-center gap-2">
           <div className="text-center"><div className="text-lg font-bold">{isToday ? "Today" : fmtDate(selectedDate)}</div><div className="text-xs text-slate-500">Climb Log</div></div>
-          {!isToday && <button onClick={() => setSelectedDate(todayStr())} className="px-2 py-0.5 text-[10px] text-sky-400 border border-sky-500/30 rounded-lg hover:bg-sky-500/10 transition-all">Today</button>}
+          {!isToday && <button onClick={() => setSelectedDate(todayStr())} className="px-2 py-0.5 text-[12px] text-sky-400 border border-sky-500/30 rounded-lg hover:bg-sky-500/10 transition-all">Today</button>}
         </div>
         <button onClick={() => shiftDate(1)} className="p-2 rounded-lg hover:bg-slate-800"><ChevronRight size={20} className="text-slate-400" /></button>
       </div>
@@ -3309,9 +3457,8 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
       <SavedLiveSessions climbData={climbData} grades={{ boulder: BOULDER_GRADES, sport: SPORT_GRADES }} projectNames={liveProjectNames}
         onUpdate={updateLiveSession} onDelete={deleteLiveSession} />
 
-      <Card>
-        <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1">Post-Warmup Baseline</div>
-        <p className="text-[10px] text-slate-500 mb-3">After you feel warmed up and ready to start trying hard, take one more reading. This is your session baseline — used to calculate how much each climb affects your force output.</p>
+      <Fold title="Strength after warm-up" hint="Optional. Shows how much each climb tires your fingers" value={forceText(...((dc.baselineInstrument || settings.instrument) === "Dynamometer" ? [dc.baselineGripL, dc.baselineGripR] : [dc.baselineL, dc.baselineR]))}>
+        <p className="text-[12px] text-slate-500 mb-3">After you feel warmed up and ready to start trying hard, take a reading. Later readings are compared with this one.</p>
         {hasMarker && baselineEmpty && <button onClick={() => {
           const gf = gripFields("tindeq", dayData.tindeqGripType, dayData.tindeqIntensity);
           if (dayData[gf.L]) updateDC("baselineL", dayData[gf.L]);
@@ -3319,14 +3466,14 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
           if (dayData.gripL) updateDC("baselineGripL", dayData.gripL);
           if (dayData.gripR) updateDC("baselineGripR", dayData.gripR);
           updateDC("baselineInstrument", dayData.markerType || settings.instrument);
-        }} className="w-full mb-3 py-2 bg-sky-500/10 border border-sky-500/20 rounded-lg text-xs text-sky-400 hover:bg-sky-500/20 transition-all">Use morning marker as baseline</button>}
-        <div className="mb-3"><label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Instrument</label><InstrumentToggle value={dc.baselineInstrument || settings.instrument} onChange={v => updateDC("baselineInstrument", v)} /></div>
+        }} className="w-full mb-3 py-2 bg-sky-500/10 border border-sky-500/20 rounded-lg text-xs text-sky-400 hover:bg-sky-500/20 transition-all">Use this morning's reading</button>}
+        <div className="mb-3"><label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Instrument</label><InstrumentToggle value={dc.baselineInstrument || settings.instrument} onChange={v => updateDC("baselineInstrument", v)} /></div>
         {(dc.baselineInstrument || settings.instrument) === "Tindeq" && <>
-          <div className="mb-3"><label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Grip Position</label><GripPositionToggle gripType={dc.baselineGripType || "Half Crimp"} intensity={dc.baselineIntensity || "Try Hard"} onChangeType={v => updateDC("baselineGripType", v)} onChangeIntensity={v => updateDC("baselineIntensity", v)} /></div>
-          <ForcePair labelL={`Peak L — ${gripAbbr(dc.baselineGripType || "Half Crimp", dc.baselineIntensity || "Try Hard")} (${unit})`} labelR={`Peak R — ${gripAbbr(dc.baselineGripType || "Half Crimp", dc.baselineIntensity || "Try Hard")} (${unit})`} valueL={dc.baselineL} valueR={dc.baselineR} onChangeL={v => updateDC("baselineL", v)} onChangeR={v => updateDC("baselineR", v)} />
+          <div className="mb-3"><label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Grip Position</label><GripPositionToggle gripType={dc.baselineGripType || "Half Crimp"} intensity={dc.baselineIntensity || "Try Hard"} onChangeType={v => updateDC("baselineGripType", v)} onChangeIntensity={v => updateDC("baselineIntensity", v)} /></div>
+          <ForcePair labelL={`Peak left (${unit})`} labelR={`Peak right (${unit})`} valueL={dc.baselineL} valueR={dc.baselineR} onChangeL={v => updateDC("baselineL", v)} onChangeR={v => updateDC("baselineR", v)} />
         </>}
         {(dc.baselineInstrument || settings.instrument) === "Dynamometer" && <ForcePair labelL={`Grip L (${unit})`} labelR={`Grip R (${unit})`} valueL={dc.baselineGripL} valueR={dc.baselineGripR} onChangeL={v => updateDC("baselineGripL", v)} onChangeR={v => updateDC("baselineGripR", v)} />}
-      </Card>
+      </Fold>
 
       {dc.climbs.map((climb, idx) => {
         const isBoulder = climb.type ? climb.type.includes('Bouldering') : defaultClimbType === 'Bouldering';
@@ -3342,7 +3489,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
                 {(climb.gradeSport || climb.gradeBoulder) && <span className="text-xs font-mono font-bold text-sky-400">{climb.gradeBoulder || climb.gradeSport}</span>}
                 {p !== null && <Badge color={p >= 90 ? "green" : p >= 80 ? "yellow" : "red"}>{p}%</Badge>}
                 <button onClick={() => duplicateClimb(idx)}
-                  className="px-3 py-1.5 bg-slate-900/60 border border-slate-700/40 rounded-lg text-[10px] text-slate-400 hover:text-sky-400 hover:border-sky-500/30 transition-all font-semibold">
+                  className="px-3 py-1.5 bg-slate-900/60 border border-slate-700/40 rounded-lg text-[12px] text-slate-400 hover:text-sky-400 hover:border-sky-500/30 transition-all font-semibold">
                   Duplicate
                 </button>
                 <button onClick={() => deleteClimbWithUndo(idx)} className="text-red-400/50 hover:text-red-400 transition-all"><Trash2 size={13} /></button>
@@ -3351,7 +3498,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
 
             {/* Route name with project autocomplete */}
             <div className="relative mb-3">
-              <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1 block">Name (optional)</label>
+              <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider mb-1 block">Name (optional)</label>
               <input
                 value={climb.route || ''}
                 onChange={e => updateClimb(idx, 'route', e.target.value)}
@@ -3417,14 +3564,14 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
             {/* Sent + Project toggles */}
             <div className="grid grid-cols-2 gap-2 mb-1">
               <div>
-                <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1">Sent</div>
+                <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-1">Sent</div>
                 <div className="flex gap-1 bg-slate-900/60 rounded-lg p-0.5 border border-slate-700/40">
                   {[{v: false, l: 'Not yet'}, {v: true, l: 'Yes'}].map(opt => (
                     <button key={String(opt.v)} onClick={() => {
                       updateClimb(idx, 'sent', opt.v);
                       if (opt.v === true) updateClimb(idx, 'isProject', false);
                     }}
-                      className={`flex-1 py-1.5 rounded-md text-[10px] font-semibold transition-all ${
+                      className={`flex-1 py-1.5 rounded-md text-[12px] font-semibold transition-all ${
                         !!climb.sent === opt.v
                           ? opt.v ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30' : 'bg-slate-700/60 text-slate-300'
                           : 'text-slate-500 hover:text-slate-300'
@@ -3433,11 +3580,11 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1">Project</div>
+                <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-1">Project</div>
                 <div className="flex gap-1 bg-slate-900/60 rounded-lg p-0.5 border border-slate-700/40">
                   {[{v: false, l: 'No'}, {v: true, l: 'Yes'}].map(opt => (
                     <button key={String(opt.v)} onClick={() => updateClimb(idx, 'isProject', opt.v)}
-                      className={`flex-1 py-1.5 rounded-md text-[10px] font-semibold transition-all ${
+                      className={`flex-1 py-1.5 rounded-md text-[12px] font-semibold transition-all ${
                         !!climb.isProject === opt.v
                           ? opt.v ? 'bg-violet-500/20 text-violet-300 border border-violet-500/30' : 'bg-slate-700/60 text-slate-300'
                           : 'text-slate-500 hover:text-slate-300'
@@ -3449,7 +3596,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
 
             {/* Expand/collapse */}
             <button onClick={() => toggleExpanded(idx)}
-              className="w-full mt-2 py-1 text-[10px] text-slate-600 hover:text-slate-400 transition-all flex items-center justify-center gap-1">
+              className="w-full mt-2 py-1 text-[12px] text-slate-600 hover:text-slate-400 transition-all flex items-center justify-center gap-1">
               {expandedClimbs[idx] ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
               {expandedClimbs[idx] ? 'Less' : 'More details'}
             </button>
@@ -3465,13 +3612,13 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
               <Input label="Notes" value={climb.notes} onChange={v => updateClimb(idx, 'notes', v)} placeholder="Beta, conditions..." />
               <div className="bg-slate-900/40 rounded-lg p-3 space-y-3">
                 <div className="flex items-center justify-between">
-                  <div className="text-[10px] text-slate-500 uppercase tracking-wider">Post-Climb Force (L/R)</div>
-                  {baselineEmpty && <span className="text-[10px] text-amber-500/80">Log a baseline above to see % cost</span>}
+                  <div className="text-[12px] text-slate-500 uppercase tracking-wider">Post-Climb Force (L/R)</div>
+                  {baselineEmpty && <span className="text-[12px] text-amber-500/80">Add a reading after warm-up to see the cost</span>}
                 </div>
                 <InstrumentToggle value={climbInstrument} onChange={v => updateClimb(idx, "instrument", v)} />
                 {climbInstrument === "Tindeq" && <>
-                  <div className="mb-1"><label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Grip Position</label><GripPositionToggle gripType={climb.tindeqGripType || "Half Crimp"} intensity={climb.tindeqIntensity || "Try Hard"} onChangeType={v => updateClimb(idx, "tindeqGripType", v)} onChangeIntensity={v => updateClimb(idx, "tindeqIntensity", v)} /></div>
-                  <ForcePair labelL={`Peak L — ${gripAbbr(climb.tindeqGripType || "Half Crimp", climb.tindeqIntensity || "Try Hard")} (${unit})`} labelR={`Peak R — ${gripAbbr(climb.tindeqGripType || "Half Crimp", climb.tindeqIntensity || "Try Hard")} (${unit})`} valueL={climb[gripFields("post", climb.tindeqGripType, climb.tindeqIntensity).L] || ""} valueR={climb[gripFields("post", climb.tindeqGripType, climb.tindeqIntensity).R] || ""} onChangeL={v => updateClimb(idx, gripFields("post", climb.tindeqGripType, climb.tindeqIntensity).L, v)} onChangeR={v => updateClimb(idx, gripFields("post", climb.tindeqGripType, climb.tindeqIntensity).R, v)} />
+                  <div className="mb-1"><label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Grip Position</label><GripPositionToggle gripType={climb.tindeqGripType || "Half Crimp"} intensity={climb.tindeqIntensity || "Try Hard"} onChangeType={v => updateClimb(idx, "tindeqGripType", v)} onChangeIntensity={v => updateClimb(idx, "tindeqIntensity", v)} /></div>
+                  <ForcePair labelL={`Peak left (${unit})`} labelR={`Peak right (${unit})`} valueL={climb[gripFields("post", climb.tindeqGripType, climb.tindeqIntensity).L] || ""} valueR={climb[gripFields("post", climb.tindeqGripType, climb.tindeqIntensity).R] || ""} onChangeL={v => updateClimb(idx, gripFields("post", climb.tindeqGripType, climb.tindeqIntensity).L, v)} onChangeR={v => updateClimb(idx, gripFields("post", climb.tindeqGripType, climb.tindeqIntensity).R, v)} />
                   <ForcePair labelL="RFD L (N/s)" labelR="RFD R (N/s)" valueL={climb.postRFDL} valueR={climb.postRFDR} onChangeL={v => updateClimb(idx, "postRFDL", v)} onChangeR={v => updateClimb(idx, "postRFDR", v)} step="1" />
                 </>}
                 {climbInstrument === "Dynamometer" && <ForcePair labelL={`Grip L (${unit})`} labelR={`Grip R (${unit})`} valueL={climb.postGripL} valueR={climb.postGripR} onChangeL={v => updateClimb(idx, "postGripL", v)} onChangeR={v => updateClimb(idx, "postGripR", v)} />}
@@ -3492,17 +3639,15 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
         </div>
       </div>
 
-      <Card>
-        <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Post-Session Force Marker</div>
-        <p className="text-[10px] text-slate-600 mb-3">Optional — one reading after your session to track cumulative fatigue</p>
+      <Fold title="Strength after session" hint="Optional. Shows how tired the session left you" value={forceText(...((dc.postSessionInstrument || settings.instrument) === "Dynamometer" ? [dc.postSessionGripL, dc.postSessionGripR] : [dc.postSessionPeakL, dc.postSessionPeakR]))}>
         <InstrumentToggle value={dc.postSessionInstrument || settings.instrument} onChange={v => updateDC('postSessionInstrument', v)} />
         {(dc.postSessionInstrument || settings.instrument) === 'Tindeq' && <>
           <div className="mt-3">
-            <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Grip Position</label>
+            <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Grip Position</label>
             <GripPositionToggle gripType={dc.postSessionGripType || 'Half Crimp'} intensity={dc.postSessionIntensity || 'Try Hard'} onChangeType={v => updateDC('postSessionGripType', v)} onChangeIntensity={v => updateDC('postSessionIntensity', v)} />
           </div>
           <div className="mt-3">
-            <ForcePair labelL={`Peak L — ${gripAbbr(dc.postSessionGripType || 'Half Crimp', dc.postSessionIntensity || 'Try Hard')} (${unit})`} labelR={`Peak R — ${gripAbbr(dc.postSessionGripType || 'Half Crimp', dc.postSessionIntensity || 'Try Hard')} (${unit})`} valueL={dc.postSessionPeakL || ''} valueR={dc.postSessionPeakR || ''} onChangeL={v => updateDC('postSessionPeakL', v)} onChangeR={v => updateDC('postSessionPeakR', v)} />
+            <ForcePair labelL={`Peak left (${unit})`} labelR={`Peak right (${unit})`} valueL={dc.postSessionPeakL || ''} valueR={dc.postSessionPeakR || ''} onChangeL={v => updateDC('postSessionPeakL', v)} onChangeR={v => updateDC('postSessionPeakR', v)} />
           </div>
         </>}
         {(dc.postSessionInstrument || settings.instrument) === 'Dynamometer' && (
@@ -3512,10 +3657,10 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
         )}
         {(postL > 0 || postR > 0) && (pctMorningL !== null || pctMorningR !== null || pct30DayL !== null || pct30DayR !== null) && (
           <div className="mt-3 bg-slate-900/40 rounded-lg p-3 space-y-2">
-            <div className="text-[10px] text-slate-500 uppercase tracking-wider">Session Fatigue</div>
+            <div className="text-[12px] text-slate-500 uppercase tracking-wider">How tired this left you</div>
             {(pctMorningL !== null || pctMorningR !== null) && (
               <div>
-                <div className="text-[10px] text-slate-500 mb-1">vs this morning</div>
+                <div className="text-[12px] text-slate-500 mb-1">vs this morning</div>
                 {morningSymmetric ? (
                   <div className="flex justify-between text-xs">
                     <span className="text-slate-400">Both hands vs morning baseline</span>
@@ -3547,7 +3692,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
             )}
             {(pct30DayL !== null || pct30DayR !== null) && (
               <div>
-                <div className="text-[10px] text-slate-500 mb-1">vs 30-day avg</div>
+                <div className="text-[12px] text-slate-500 mb-1">vs 30-day avg</div>
                 {thirtyDaySymmetric ? (
                   <div className="flex justify-between text-xs">
                     <span className="text-slate-400">Both hands vs 30-day avg</span>
@@ -3578,17 +3723,17 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
               </div>
             )}
             <div className="pt-1 border-t border-slate-700/30 space-y-0.5">
-              <div className="text-[10px] text-slate-600">Expected: −5% to −10% after a normal session (either hand)</div>
+              <div className="text-[12px] text-slate-600">Expected: −5% to −10% after a normal session (either hand)</div>
               {worstPct <= -15 && worstPct > -30 && (
-                <div className="text-[10px] text-amber-600/80">Your finger system is meaningfully fatigued — prioritise sleep and nutrition to recover for tomorrow</div>
+                <div className="text-[12px] text-amber-600/80">Your finger system is meaningfully fatigued — prioritise sleep and nutrition to recover for tomorrow</div>
               )}
               {worstPct <= -30 && (
-                <div className="text-[10px] text-red-500/80">Elevated injury risk territory — at this level of force drop, returning to hard climbing tomorrow increases the likelihood of connective tissue strain. Consider full rest or light exercise only.</div>
+                <div className="text-[12px] text-red-500/80">Elevated injury risk territory — at this level of force drop, returning to hard climbing tomorrow increases the likelihood of connective tissue strain. Consider full rest or light exercise only.</div>
               )}
             </div>
           </div>
         )}
-      </Card>
+      </Fold>
 
       <div className="mt-2">
         <button onClick={() => setShowProjects(p => !p)}
@@ -3606,12 +3751,12 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
                 <div className="flex items-center justify-between">
                   <div>
                     <div className="text-sm font-semibold text-slate-200">{proj.name}</div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">
-                      {proj.grade}{proj.grade ? ' · ' : ''}{proj.attempts} attempt{proj.attempts !== 1 ? 's' : ''} · Last: {fmtShort(proj.lastDate)}
+                    <div className="text-[12px] text-slate-500 mt-0.5">
+                      {proj.grade}{proj.grade ? ' · ' : ''}{proj.attempts} {proj.attempts === 1 ? 'try' : 'tries'} · Last: {fmtShort(proj.lastDate)}
                     </div>
                   </div>
                   <div className="flex items-center gap-3">
-                    <div className="text-[10px] text-slate-600">
+                    <div className="text-[12px] text-slate-600">
                       {Math.round((new Date(selectedDate) - new Date(proj.firstDate)) / 86400000)}d
                     </div>
                     <button
@@ -3629,7 +3774,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
                         updateDC('climbs', [newClimb, ...(dc.climbs || [])]);
                         setShowProjects(false);
                       }}
-                      className="px-2.5 py-1.5 bg-violet-500/20 text-violet-300 border border-violet-500/30 rounded-lg text-[10px] font-semibold hover:bg-violet-500/30 transition-all">
+                      className="px-2.5 py-1.5 bg-violet-500/20 text-violet-300 border border-violet-500/30 rounded-lg text-[12px] font-semibold hover:bg-violet-500/30 transition-all">
                       + Log today
                     </button>
                   </div>
@@ -3697,13 +3842,13 @@ function AssessView({ assessData, setAssessData, settings, injuryData, setInjury
       )}
       {assessSection === 'assessments' && <>
       {editing !== null && <Card>
-        <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-4">{editing === "new" ? "New Assessment" : "Edit Assessment"}</div>
+        <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-4">{editing === "new" ? "New Assessment" : "Edit Assessment"}</div>
         <div className="space-y-3">
           <Input label="Date" value={form.date} onChange={v => setForm(p => ({ ...p, date: v }))} type="date" />
           <Input label={`Bodyweight (${unit})`} value={form.bodyweight} onChange={v => setForm(p => ({ ...p, bodyweight: v }))} type="number" step="0.1" />
           <div className="grid grid-cols-2 gap-3"><Input label={`Max Hang 20mm (${unit} added)`} value={form.maxHang} onChange={v => setForm(p => ({ ...p, maxHang: v }))} type="number" step="0.5" /><Input label={`Weighted Pull-Up (${unit})`} value={form.weightedPullup} onChange={v => setForm(p => ({ ...p, weightedPullup: v }))} type="number" step="0.5" /></div>
-          <div><label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Tindeq Grip Position</label><GripPositionToggle gripType={form.tindeqGripType || "Half Crimp"} intensity={form.tindeqIntensity || "Try Hard"} onChangeType={v => setForm(p => ({ ...p, tindeqGripType: v }))} onChangeIntensity={v => setForm(p => ({ ...p, tindeqIntensity: v }))} /></div>
-          <ForcePair labelL={`Tindeq Peak L — ${gripAbbr(form.tindeqGripType || "Half Crimp", form.tindeqIntensity || "Try Hard")} (${unit})`} labelR={`Tindeq Peak R — ${gripAbbr(form.tindeqGripType || "Half Crimp", form.tindeqIntensity || "Try Hard")} (${unit})`} valueL={form[gripFields("tindeq", form.tindeqGripType, form.tindeqIntensity).L] || ""} valueR={form[gripFields("tindeq", form.tindeqGripType, form.tindeqIntensity).R] || ""} onChangeL={v => setForm(p => ({ ...p, [gripFields("tindeq", form.tindeqGripType, form.tindeqIntensity).L]: v }))} onChangeR={v => setForm(p => ({ ...p, [gripFields("tindeq", form.tindeqGripType, form.tindeqIntensity).R]: v }))} />
+          <div><label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Tindeq Grip Position</label><GripPositionToggle gripType={form.tindeqGripType || "Half Crimp"} intensity={form.tindeqIntensity || "Try Hard"} onChangeType={v => setForm(p => ({ ...p, tindeqGripType: v }))} onChangeIntensity={v => setForm(p => ({ ...p, tindeqIntensity: v }))} /></div>
+          <ForcePair labelL={`Peak left (${unit})`} labelR={`Peak right (${unit})`} valueL={form[gripFields("tindeq", form.tindeqGripType, form.tindeqIntensity).L] || ""} valueR={form[gripFields("tindeq", form.tindeqGripType, form.tindeqIntensity).R] || ""} onChangeL={v => setForm(p => ({ ...p, [gripFields("tindeq", form.tindeqGripType, form.tindeqIntensity).L]: v }))} onChangeR={v => setForm(p => ({ ...p, [gripFields("tindeq", form.tindeqGripType, form.tindeqIntensity).R]: v }))} />
           <ForcePair labelL="Tindeq RFD L (N/s)" labelR="Tindeq RFD R (N/s)" valueL={form.tindeqRFDL} valueR={form.tindeqRFDR} onChangeL={v => setForm(p => ({ ...p, tindeqRFDL: v }))} onChangeR={v => setForm(p => ({ ...p, tindeqRFDR: v }))} step="1" />
           <Input label={`Critical Force (${unit})`} value={form.criticalForce} onChange={v => setForm(p => ({ ...p, criticalForce: v }))} type="number" step="0.1" />
           <ForcePair labelL={`Grip L (${unit})`} labelR={`Grip R (${unit})`} valueL={form.gripL} valueR={form.gripR} onChangeL={v => setForm(p => ({ ...p, gripL: v }))} onChangeR={v => setForm(p => ({ ...p, gripR: v }))} />
@@ -3724,9 +3869,9 @@ function AssessView({ assessData, setAssessData, settings, injuryData, setInjury
         return <Card key={i} onClick={() => { setForm(a); setEditing(i); }}>
           <div className="flex items-center justify-between mb-3"><div className="text-sm font-semibold">{a.date ? fmtDate(a.date) : `Test ${i + 1}`}</div>{a.bodyweight && <span className="text-xs text-slate-500">{a.bodyweight} {unit}</span>}</div>
           <div className="grid grid-cols-3 gap-3 text-center">
-            {a.maxHang && <div><div className="text-[10px] text-slate-500">Max Hang</div><div className="text-sm font-bold font-mono">+{a.maxHang}<span className="text-xs text-slate-600">{unit}</span></div>{d(a, prev, "maxHang") !== null && <div className={`text-[10px] font-bold ${d(a, prev, "maxHang") >= 0 ? "text-emerald-400" : "text-red-400"}`}>{d(a, prev, "maxHang") >= 0 ? "+" : ""}{d(a, prev, "maxHang")}</div>}</div>}
-            {peakAvg > 0 && <div><div className="text-[10px] text-slate-500">Peak Force</div><div className="text-sm font-bold font-mono">{Math.round(peakAvg * 10) / 10}<span className="text-xs text-slate-600">{unit}</span></div>{prevPeakAvg > 0 && <div className={`text-[10px] font-bold ${peakAvg >= prevPeakAvg ? "text-emerald-400" : "text-red-400"}`}>{peakAvg >= prevPeakAvg ? "+" : ""}{Math.round((peakAvg - prevPeakAvg) * 10) / 10}</div>}</div>}
-            {a.criticalForce && <div><div className="text-[10px] text-slate-500">Critical Force</div><div className="text-sm font-bold font-mono">{a.criticalForce}<span className="text-xs text-slate-600">{unit}</span></div>{d(a, prev, "criticalForce") !== null && <div className={`text-[10px] font-bold ${d(a, prev, "criticalForce") >= 0 ? "text-emerald-400" : "text-red-400"}`}>{d(a, prev, "criticalForce") >= 0 ? "+" : ""}{d(a, prev, "criticalForce")}</div>}</div>}
+            {a.maxHang && <div><div className="text-[12px] text-slate-500">Max Hang</div><div className="text-sm font-bold font-mono">+{a.maxHang}<span className="text-xs text-slate-600">{unit}</span></div>{d(a, prev, "maxHang") !== null && <div className={`text-[12px] font-bold ${d(a, prev, "maxHang") >= 0 ? "text-emerald-400" : "text-red-400"}`}>{d(a, prev, "maxHang") >= 0 ? "+" : ""}{d(a, prev, "maxHang")}</div>}</div>}
+            {peakAvg > 0 && <div><div className="text-[12px] text-slate-500">Peak Force</div><div className="text-sm font-bold font-mono">{Math.round(peakAvg * 10) / 10}<span className="text-xs text-slate-600">{unit}</span></div>{prevPeakAvg > 0 && <div className={`text-[12px] font-bold ${peakAvg >= prevPeakAvg ? "text-emerald-400" : "text-red-400"}`}>{peakAvg >= prevPeakAvg ? "+" : ""}{Math.round((peakAvg - prevPeakAvg) * 10) / 10}</div>}</div>}
+            {a.criticalForce && <div><div className="text-[12px] text-slate-500">Critical Force</div><div className="text-sm font-bold font-mono">{a.criticalForce}<span className="text-xs text-slate-600">{unit}</span></div>{d(a, prev, "criticalForce") !== null && <div className={`text-[12px] font-bold ${d(a, prev, "criticalForce") >= 0 ? "text-emerald-400" : "text-red-400"}`}>{d(a, prev, "criticalForce") >= 0 ? "+" : ""}{d(a, prev, "criticalForce")}</div>}</div>}
           </div>
           <div className="mt-2 flex gap-4 text-xs flex-wrap">
             {ga !== null && <span><span className="text-slate-500">Grip L/R: </span><span className={`font-bold ${ga > 10 ? "text-red-400" : "text-emerald-400"}`}>{ga}%</span>{ga > 10 && <span className="text-red-400/60 ml-0.5">⚠</span>}</span>}
@@ -3875,7 +4020,7 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
           <div className="grid grid-cols-2 gap-3 mb-1">
             <Input label="Date" value={form.date} onChange={v => setForm(p => ({ ...p, date: v }))} type="date" />
             <div className="flex flex-col gap-1">
-              <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Condition</label>
+              <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider">Condition</label>
               {existingConditions.length > 0 ? (
                 <select value={isNewCondition ? "__new__" : form.condition}
                   onChange={e => {
@@ -3900,31 +4045,31 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
           {isNewCondition && existingConditions.length > 0 && (
             <Input label="New Condition Name" value={form.condition} onChange={v => setForm(p => ({ ...p, condition: v }))} placeholder="e.g., Left A2 pulley" className="mb-3" />
           )}
-          <p className="text-[10px] text-slate-600 mb-4">Same name = tracked together over time</p>
-          <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-2">Where is it?</div>
+          <p className="text-[12px] text-slate-600 mb-4">Same name = tracked together over time</p>
+          <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-2">Where is it?</div>
           <div className="mb-4">
             <InjurySitePicker key={formSessionKey} value={form.site} onChange={site => setForm(p => ({ ...p, site }))}>
               <PainSlider label="Pain right now" value={form.pain || 0} onChange={v => setForm(p => ({ ...p, pain: v }))} lowLabel="0 none" highLabel="10 worst" />
             </InjurySitePicker>
           </div>
           <button type="button" onClick={() => setPainExpanded(p => !p)}
-            className="w-full flex items-center justify-between text-[10px] text-slate-500 uppercase tracking-wider mb-3">
+            className="w-full flex items-center justify-between text-[12px] text-slate-500 uppercase tracking-wider mb-3">
             <span>Earlier pain by body part</span>
             {painExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           </button>
           {painExpanded && <>
-            <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Left Hand</div>
+            <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Left Hand</div>
             <div className="space-y-1.5 mb-4">{[["lThumb", "Thumb"], ["lIndex", "Index"], ["lMiddle", "Middle"], ["lRing", "Ring"], ["lPinky", "Pinky"]].map(([k, l]) => <PainSlider key={k} label={l} value={form[k]} onChange={v => setForm(p => ({ ...p, [k]: v }))} />)}</div>
-            <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Right Hand</div>
+            <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Right Hand</div>
             <div className="space-y-1.5 mb-4">{[["rThumb", "Thumb"], ["rIndex", "Index"], ["rMiddle", "Middle"], ["rRing", "Ring"], ["rPinky", "Pinky"]].map(([k, l]) => <PainSlider key={k} label={l} value={form[k]} onChange={v => setForm(p => ({ ...p, [k]: v }))} />)}</div>
-            <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Elbow & Shoulder</div>
+            <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Elbow & Shoulder</div>
             <div className="space-y-1.5 mb-4">
               <PainSlider label="Elbow L" value={form.elbowL} onChange={v => setForm(p => ({ ...p, elbowL: v }))} />
               <PainSlider label="Elbow R" value={form.elbowR} onChange={v => setForm(p => ({ ...p, elbowR: v }))} />
               <PainSlider label="Shoulder L" value={form.shoulderL} onChange={v => setForm(p => ({ ...p, shoulderL: v }))} />
               <PainSlider label="Shoulder R" value={form.shoulderR} onChange={v => setForm(p => ({ ...p, shoulderR: v }))} />
             </div>
-            <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Leg</div>
+            <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Leg</div>
             <div className="space-y-1.5 mb-4">
               <PainSlider label="Leg L" value={form.legL} onChange={v => setForm(p => ({ ...p, legL: v }))} />
               <PainSlider label="Leg R" value={form.legR} onChange={v => setForm(p => ({ ...p, legR: v }))} />
@@ -3949,9 +4094,9 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-sm font-semibold">{e.date ? fmtDate(e.date) : "Entry"}</div>
-                {e.condition && <div className="text-[10px] text-slate-500 mt-0.5">{e.condition}</div>}
-                {siteLabel(e.site) && <div className="text-[10px] text-sky-400/80 mt-0.5">{siteLabel(e.site)}</div>}
-                {(e.pain || 0) > 0 && <div className="text-[10px] text-red-400/80 mt-0.5">Pain {e.pain}/10</div>}
+                {e.condition && <div className="text-[12px] text-slate-500 mt-0.5">{e.condition}</div>}
+                {siteLabel(e.site) && <div className="text-[12px] text-sky-400/80 mt-0.5">{siteLabel(e.site)}</div>}
+                {(e.pain || 0) > 0 && <div className="text-[12px] text-red-400/80 mt-0.5">Pain {e.pain}/10</div>}
               </div>
               <div className="flex items-center gap-2">
                 <Badge color={mp >= 5 ? "red" : mp >= 3 ? "yellow" : "green"}>Max: {mp}/10</Badge>
@@ -3959,20 +4104,20 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
             </div>
             {e.details && <div className="text-xs text-slate-500 mt-1">{e.details}</div>}
             <div className="flex gap-2 mt-2">
-              <button onClick={() => { setForm(e); setEditing(idx); }} className="text-[10px] text-slate-500 hover:text-amber-400">Edit</button>
-              <button onClick={() => addUpdateForCondition(injuryCondName(e))} className="text-[10px] text-slate-500 hover:text-sky-400">+ Add Update</button>
-              <button onClick={() => deleteEntry(idx)} className="text-[10px] text-slate-500 hover:text-red-400 ml-auto">Delete</button>
+              <button onClick={() => { setForm(e); setEditing(idx); }} className="text-[12px] text-slate-500 hover:text-amber-400">Edit</button>
+              <button onClick={() => addUpdateForCondition(injuryCondName(e))} className="text-[12px] text-slate-500 hover:text-sky-400">+ Add Update</button>
+              <button onClick={() => deleteEntry(idx)} className="text-[12px] text-slate-500 hover:text-red-400 ml-auto">Delete</button>
             </div>
           </Card>;
         })}
       </>}
 
       {view === "timeline" && <>
-        {conditions.length === 0 && <Card><div className="text-center text-slate-500 py-6 text-sm">No conditions tracked yet.<div className="text-[10px] text-slate-600 mt-2">Add a condition name to entries to track them over time.</div></div></Card>}
+        {conditions.length === 0 && <Card><div className="text-center text-slate-500 py-6 text-sm">No conditions tracked yet.<div className="text-[12px] text-slate-600 mt-2">Add a condition name to entries to track them over time.</div></div></Card>}
         {conditions.length > 0 && <div className="flex gap-1 bg-slate-900/50 rounded-lg p-0.5 border border-slate-700/40">
-          {[{ id: "load", label: "vs Chronic Load" }, { id: "rpe", label: "vs Session RPE" }].map(opt => (
+          {[{ id: "load", label: "vs Your Normal Load" }, { id: "rpe", label: "vs Session RPE" }].map(opt => (
             <button key={opt.id} onClick={() => setChartAxis(opt.id)}
-              className={`flex-1 py-1.5 px-2 rounded-md text-[10px] font-semibold transition-all ${chartAxis === opt.id ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "text-slate-500 hover:text-slate-300"}`}>{opt.label}</button>
+              className={`flex-1 py-1.5 px-2 rounded-md text-[12px] font-semibold transition-all ${chartAxis === opt.id ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "text-slate-500 hover:text-slate-300"}`}>{opt.label}</button>
           ))}
         </div>}
         {conditions.map(cond => {
@@ -4025,30 +4170,30 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
           chartData.sort((a, b) => a.date.localeCompare(b.date));
           const trendColor = cond.trend < 0 ? "text-emerald-400" : cond.trend > 0 ? "text-red-400" : "text-slate-400";
           const trendArrow = cond.trend < 0 ? "↓" : cond.trend > 0 ? "↑" : "→";
-          const secondaryLabel = chartAxis === "load" ? "Chronic Load" : "Session RPE";
+          const secondaryLabel = chartAxis === "load" ? "Your normal load" : "Session RPE";
           const lastEntry = cond.entries[cond.entries.length - 1];
           return <Card key={cond.name} className={cond.resolved ? "opacity-60" : ""}>
             <div className="flex items-center justify-between mb-3">
               <div>
                 <div className="flex items-center gap-2">
                   <div className="text-sm font-semibold">{cond.name}</div>
-                  {cond.resolved && <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-semibold">Resolved</span>}
+                  {cond.resolved && <span className="text-[12px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-semibold">Resolved</span>}
                 </div>
-                <div className="text-[10px] text-slate-500">{cond.daysActive} days · {cond.entries.length} entries · {seriesCount} areas</div>
-                {siteLabel(lastEntry?.site) && <div className="text-[10px] text-sky-400/80 mt-0.5">{siteLabel(lastEntry?.site)}</div>}
-                {(lastEntry?.pain || 0) > 0 && <div className="text-[10px] text-red-400/80 mt-0.5">Pain {lastEntry.pain}/10</div>}
+                <div className="text-[12px] text-slate-500">{cond.daysActive} days · {cond.entries.length} entries · {seriesCount} areas</div>
+                {siteLabel(lastEntry?.site) && <div className="text-[12px] text-sky-400/80 mt-0.5">{siteLabel(lastEntry?.site)}</div>}
+                {(lastEntry?.pain || 0) > 0 && <div className="text-[12px] text-red-400/80 mt-0.5">Pain {lastEntry.pain}/10</div>}
               </div>
               <div className="text-right">
                 {!cond.resolved && <Badge color={cond.currentPain >= 5 ? "red" : cond.currentPain >= 3 ? "yellow" : "green"}>Now: {cond.currentPain}/10</Badge>}
-                <div className={`text-[10px] font-bold mt-1 ${trendColor}`}>{trendArrow} {cond.trend > 0 ? "+" : ""}{cond.trend} since start</div>
+                <div className={`text-[12px] font-bold mt-1 ${trendColor}`}>{trendArrow} {cond.trend > 0 ? "+" : ""}{cond.trend} since start</div>
               </div>
             </div>
             <ResponsiveContainer width="100%" height={Math.max(160, 120 + seriesCount * 8)}>
               <ComposedChart data={chartData} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="date" tick={{ fill: "#64748b", fontSize: 9 }} interval="preserveStartEnd" />
-                <YAxis yAxisId="left" domain={[0, 10]} tick={{ fill: "#94a3b8", fontSize: 9 }} />
-                <YAxis yAxisId="right" orientation="right" tick={{ fill: "#38bdf8", fontSize: 9 }} domain={chartAxis === "rpe" ? [0, 10] : undefined} />
+                <XAxis dataKey="date" tick={{ fill: "#94a3b8", fontSize: 11 }} interval="preserveStartEnd" />
+                <YAxis yAxisId="left" domain={[0, 10]} tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                <YAxis yAxisId="right" orientation="right" tick={{ fill: "#38bdf8", fontSize: 11 }} domain={chartAxis === "rpe" ? [0, 10] : undefined} />
                 <Tooltip contentStyle={{ background: "#1e293b", border: "1px solid #334155", borderRadius: 8, fontSize: 11 }} />
                 <Area yAxisId="right" type="monotone" dataKey="secondary" stroke="#38bdf8" fill="#38bdf8" fillOpacity={0.1} strokeWidth={1} name={secondaryLabel} />
                 {activeParts.map(p => (
@@ -4059,18 +4204,18 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
                 )}
               </ComposedChart>
             </ResponsiveContainer>
-            <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1 text-[10px] text-slate-500 justify-center">
+            <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1 text-[12px] text-slate-500 justify-center">
               {activeParts.map(p => <span key={p.key}><span className="inline-block w-2 h-2 rounded-full mr-1" style={{ backgroundColor: p.color }} />{p.label}</span>)}
               {hasPainSeries && <span><span className="inline-block w-2 h-2 rounded-full mr-1" style={{ backgroundColor: PAIN_COLOR }} />Pain</span>}
               <span><span className="inline-block w-2 h-2 rounded-full bg-sky-500 mr-1" />{secondaryLabel}</span>
             </div>
             <div className="mt-2 flex items-center justify-between">
-              <div className="text-[10px] text-slate-600">First: {fmtDate(cond.first)} · Peak: {cond.peakPain}/10</div>
+              <div className="text-[12px] text-slate-600">First: {fmtDate(cond.first)} · Peak: {cond.peakPain}/10</div>
               <div className="flex items-center gap-2">
-                {!cond.resolved && <button onClick={() => addUpdateForCondition(cond.name)} className="text-[10px] text-sky-400 hover:text-sky-300 font-semibold">+ Add Update</button>}
+                {!cond.resolved && <button onClick={() => addUpdateForCondition(cond.name)} className="text-[12px] text-sky-400 hover:text-sky-300 font-semibold">+ Add Update</button>}
                 {cond.resolved
-                  ? <button onClick={() => unresolveCondition(cond.name)} className="text-[10px] text-slate-500 hover:text-amber-400 font-semibold">Reopen</button>
-                  : <button onClick={() => resolveCondition(cond.name)} className="text-[10px] text-emerald-500 hover:text-emerald-400 font-semibold">Mark Resolved</button>}
+                  ? <button onClick={() => unresolveCondition(cond.name)} className="text-[12px] text-slate-500 hover:text-amber-400 font-semibold">Reopen</button>
+                  : <button onClick={() => resolveCondition(cond.name)} className="text-[12px] text-emerald-500 hover:text-emerald-400 font-semibold">Mark Resolved</button>}
               </div>
             </div>
           </Card>;
@@ -4081,6 +4226,10 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
 }
 
 // ─── DASHBOARD VIEW ───
+// Shared chart pieces: a true time axis, and dots for readings with no neighbours.
+const fmtTime = (t) => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const timeAxis = { dataKey: "t", type: "number", scale: "time", domain: ["dataMin", "dataMax"], tickFormatter: fmtTime, tick: { fill: "#94a3b8", fontSize: 11 }, tickCount: 6, minTickGap: 16, interval: "preserveStartEnd" };
+const soloDot = ({ cx, cy, payload, stroke, index, dataKey }) => payload?.solo && cy != null ? <circle key={`${dataKey}${index}`} cx={cx} cy={cy} r={3} fill={stroke} /> : <g key={`${dataKey}${index}`} />;
 function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, datesSorted, assessData, climbData }) {
   const [chart, setChart] = useState("ewma");
   const [range, setRange] = useState(60);
@@ -4088,17 +4237,17 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
   const toggleLine = (dataKey) => {
     setHiddenLines(prev => ({ ...prev, [dataKey]: !prev[dataKey] }));
   };
-  const rangeDates = range === "all" ? datesSorted : datesSorted.slice(-range);
-  const ewmaCD = useMemo(() => rangeDates.map(d => ({
-    date: fmtShort(d),
+  const rangeDates = useMemo(() => datesInRange(datesSorted, range, todayStr()), [datesSorted, range]);
+  const ewmaCD = useMemo(() => timeSeries(rangeDates.map(d => ({
+    d,
     acute: ewmaData[d]?.acute || 0,
     chronic: ewmaData[d]?.chronic || 0,
-    ratio: ewmaData[d]?.ratio || 0,
+    vsNormal: Math.round((ewmaData[d]?.ratio || 0) * 100),
     fingerAcute: fingerEWMAData[d]?.acute || 0,
     fingerChronic: fingerEWMAData[d]?.chronic || 0,
-  })), [rangeDates, ewmaData, fingerEWMAData]);
-  const wellCD = useMemo(() => rangeDates.map(d => { const dd = dailyData[d]; if (!dd) return null; const ss = hoursToScore(dd.sleepDuration); const v = [dd.sleepQuality, ss || "", dd.soreness, dd.fingerSoreness, dd.stress, dd.motivation].filter(x => x !== "" && x !== 0); if (v.length !== 6) return null; return { date: fmtShort(d), wellness: v.reduce((a, b) => a + Number(b), 0) }; }).filter(Boolean), [rangeDates, dailyData]);
-  const forceCD = useMemo(() => rangeDates.map(d => { const dd = dailyData[d]; if (!dd) return null; const gf = gripFields("tindeq", dd.tindeqGripType, dd.tindeqIntensity); const tL = Number(dd[gf.L]) || Number(dd.tindeqPeakL) || null; const tR = Number(dd[gf.R]) || Number(dd.tindeqPeakR) || null; const gL = Number(dd.gripL) || null; const gR = Number(dd.gripR) || null; const tAvg = (tL && tR) ? Math.round((tL + tR) / 2 * 10) / 10 : null; const gAvg = (gL && gR) ? Math.round((gL + gR) / 2 * 10) / 10 : null; if (!tL && !tR && !gL && !gR) return null; return { date: fmtShort(d), tindeqL: tL, tindeqR: tR, tindeqAvg: tAvg, gripL: gL, gripR: gR, gripAvg: gAvg }; }).filter(Boolean), [rangeDates, dailyData]);
+  }))), [rangeDates, ewmaData, fingerEWMAData]);
+  const wellCD = useMemo(() => timeSeries(rangeDates.map(d => { const dd = dailyData[d]; if (!dd) return null; const ss = hoursToScore(dd.sleepDuration); const v = [dd.sleepQuality, ss || "", dd.soreness, dd.fingerSoreness, dd.stress, dd.motivation].filter(x => x !== "" && x !== 0); if (v.length !== 6) return null; return { d, wellness: v.reduce((a, b) => a + Number(b), 0) }; }).filter(Boolean)), [rangeDates, dailyData]);
+  const forceCD = useMemo(() => timeSeries(rangeDates.map(d => { const dd = dailyData[d]; if (!dd) return null; const gf = gripFields("tindeq", dd.tindeqGripType, dd.tindeqIntensity); const tL = Number(dd[gf.L]) || Number(dd.tindeqPeakL) || null; const tR = Number(dd[gf.R]) || Number(dd.tindeqPeakR) || null; const gL = Number(dd.gripL) || null; const gR = Number(dd.gripR) || null; const tAvg = (tL && tR) ? Math.round((tL + tR) / 2 * 10) / 10 : null; const gAvg = (gL && gR) ? Math.round((gL + gR) / 2 * 10) / 10 : null; if (!tL && !tR && !gL && !gR) return null; return { d, tindeqL: tL, tindeqR: tR, tindeqAvg: tAvg, gripL: gL, gripR: gR, gripAvg: gAvg }; }).filter(Boolean)), [rangeDates, dailyData]);
   const forceComparisonData = useMemo(() => {
     return rangeDates
       .map(d => {
@@ -4112,26 +4261,10 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
       .slice(-14);
   }, [climbData, rangeDates]);
   const styleCostCD = useMemo(() => { const byStyle = {}; Object.values(climbData).forEach(dc => { const blAvg = (dc.baselineInstrument === "Dynamometer") ? avg(dc.baselineGripL, dc.baselineGripR) : avg(dc.baselineL, dc.baselineR); dc.climbs?.forEach(c => { const cgf = gripFields("post", c.tindeqGripType, c.tindeqIntensity); const postAvg = c.instrument === "Dynamometer" ? avg(c.postGripL, c.postGripR) : (avg(c[cgf.L], c[cgf.R]) || avg(c.postPeakL, c.postPeakR)); if (!blAvg || !postAvg) return; const cost = Math.round(((blAvg - postAvg) / blAvg) * 100); (c.styles || []).forEach(s => { if (!byStyle[s]) byStyle[s] = []; byStyle[s].push(cost); }); }); }); return Object.entries(byStyle).map(([style, costs]) => ({ style, avgCost: Math.round(costs.reduce((a, b) => a + b, 0) / costs.length), count: costs.length })).sort((a, b) => b.avgCost - a.avgCost); }, [climbData]);
-  const gradeAttCD = useMemo(() => { const all = []; Object.entries(climbData).forEach(([date, dc]) => { dc.climbs?.forEach(c => { if (!c.sent || !c.attempts) return; const grade = c.gradeSport || c.gradeBoulder; if (!grade) return; all.push({ grade, attempts: Number(c.attempts), date: fmtShort(date), route: c.route || "Unnamed" }); }); }); return all; }, [climbData]);
+  const gradeAttCD = useMemo(() => uniqueClimbs(climbData).filter(c => c.sent && c.grade).map(c => ({ grade: c.grade, attempts: c.tries, route: c.route || "Unnamed" })), [climbData]);
   const assessCD = useMemo(() => assessData.filter(a => a.date).map(a => { const gf = gripFields("tindeq", a.tindeqGripType, a.tindeqIntensity); return { date: fmtShort(a.date), maxHang: Number(a.maxHang) || null, peakForce: avg(a[gf.L], a[gf.R]) || avg(a.tindeqPeakL, a.tindeqPeakR) || null, critForce: Number(a.criticalForce) || null }; }), [assessData]);
-  const totalClimbs = Object.values(climbData).reduce((a, d) => a + (d.climbs?.length || 0), 0);
-  const totalSends = Object.values(climbData).reduce((a, d) => a + (d.climbs?.filter(c => c.sent).length || 0), 0);
-
-  const currentStreak = useMemo(() => {
-    if (!datesSorted.length) return 0;
-    let streak = 0;
-    const today = todayStr();
-    let cursor = new Date(today + "T12:00:00");
-    while (true) {
-      const d = cursor.toISOString().slice(0, 10);
-      const dd = dailyData[d];
-      const hasSessions = dd?.sessions?.some(s => s.sessionType && s.sessionType !== "Rest") || (dd?.sessionDuration && dd.sessionType !== "Rest");
-      if (!hasSessions) break;
-      streak++;
-      cursor.setDate(cursor.getDate() - 1);
-    }
-    return streak;
-  }, [dailyData, datesSorted]);
+  const totals = useMemo(() => climbTotals(climbData), [climbData]);
+  const currentStreak = useMemo(() => loggingStreak(dailyData, todayStr()), [dailyData]);
 
   const personalRecords = useMemo(() => {
     const sportGradeIdx = (g) => SPORT_GRADES.indexOf(g);
@@ -4164,26 +4297,24 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
         <h2 className="text-lg font-bold">Dashboard</h2>
         <div className="flex gap-0.5 bg-slate-900/50 rounded-lg p-0.5">
           {[{ v: 30, l: "30d" }, { v: 60, l: "60d" }, { v: 90, l: "90d" }, { v: "all", l: "All" }].map(r => (
-            <button key={r.v} onClick={() => setRange(r.v)} className={`px-2 py-1 rounded-md text-[9px] font-semibold transition-all ${range === r.v ? "bg-slate-700/60 text-white" : "text-slate-600 hover:text-slate-300"}`}>{r.l}</button>
+            <button key={r.v} onClick={() => setRange(r.v)} className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-all ${range === r.v ? "bg-slate-700/60 text-white" : "text-slate-600 hover:text-slate-300"}`}>{r.l}</button>
           ))}
         </div>
       </div>
       <div className="grid grid-cols-4 gap-2">
-        <Card className="text-center py-3 px-1"><div className="text-[10px] text-slate-500 uppercase">Days</div><div className="text-lg font-bold text-sky-400 font-mono">{datesSorted.length}</div></Card>
-        <Card className="text-center py-3 px-1"><div className="text-[10px] text-slate-500 uppercase">Climbs</div><div className="text-lg font-bold text-emerald-400 font-mono">{totalClimbs}</div></Card>
-        <Card className="text-center py-3 px-1"><div className="text-[10px] text-slate-500 uppercase">Sends</div><div className="text-lg font-bold text-amber-400 font-mono">{totalSends}</div></Card>
-        <Card className="text-center py-3 px-1"><div className="text-[10px] text-slate-500 uppercase">Streak</div><div className={`text-lg font-bold font-mono ${currentStreak >= 7 ? "text-emerald-400" : currentStreak >= 3 ? "text-sky-400" : currentStreak > 0 ? "text-slate-300" : "text-slate-600"}`}>{currentStreak}<span className="text-xs text-slate-600">d</span></div></Card>
-        {weekOnOffSplit && <Card className="text-center py-3 px-2">
-          <div className="text-[10px] text-slate-500 uppercase">This Week</div>
-          <div className="text-lg font-bold text-sky-400">{weekOnOffSplit.onWall}%</div>
-          <div className="text-[10px] text-slate-500">On Wall</div>
-          <div className="text-sm font-bold text-slate-400">{weekOnOffSplit.offWall}%</div>
-          <div className="text-[10px] text-slate-500">Off Wall</div>
+        <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Days</div><div className="text-lg font-bold text-sky-400 font-mono">{datesSorted.length}</div></Card>
+        <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Climbs</div><div className="text-lg font-bold text-emerald-400 font-mono">{totals.climbs}</div><div className="text-[12px] text-slate-500">{totals.tries} tries</div></Card>
+        <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Sends</div><div className="text-lg font-bold text-amber-400 font-mono">{totals.sends}</div></Card>
+        <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Log streak</div><div className={`text-lg font-bold font-mono ${currentStreak >= 7 ? "text-emerald-400" : currentStreak >= 3 ? "text-sky-400" : currentStreak > 0 ? "text-slate-300" : "text-slate-600"}`}>{currentStreak}<span className="text-xs text-slate-600">d</span></div></Card>
+        {weekOnOffSplit && <Card className="col-span-4 !py-3 flex items-center justify-between text-sm">
+          <span className="text-xs text-slate-500">Last 7 days</span>
+          <span><b className="text-sky-400">{weekOnOffSplit.onWall}%</b> <span className="text-xs text-slate-500">on the wall</span></span>
+          <span><b className="text-slate-300">{weekOnOffSplit.offWall}%</b> <span className="text-xs text-slate-500">off</span></span>
         </Card>}
       </div>
       {(personalRecords.bestSport || personalRecords.bestBoulder || personalRecords.bestForce || personalRecords.bestMaxHang) && (
         <Card>
-          <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Personal Records</div>
+          <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Personal Records</div>
           <div className="grid grid-cols-2 gap-x-6 gap-y-2">
             {personalRecords.bestSport && <div className="flex items-center justify-between"><span className="text-xs text-slate-500">Sport (sent)</span><span className="text-sm font-bold text-sky-400 font-mono">{personalRecords.bestSport}</span></div>}
             {personalRecords.bestBoulder && <div className="flex items-center justify-between"><span className="text-xs text-slate-500">Boulder (sent)</span><span className="text-sm font-bold text-emerald-400 font-mono">{personalRecords.bestBoulder}</span></div>}
@@ -4193,32 +4324,32 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
         </Card>
       )}
       <LiveSessionsCard climbData={climbData} />
-      <div className="flex gap-1 bg-slate-900/50 rounded-xl p-1 flex-wrap">{tabs.map(t => <button key={t.id} onClick={() => setChart(t.id)} className={`flex-1 py-2 rounded-lg text-[10px] font-semibold transition-all min-w-0 ${chart === t.id ? "bg-slate-700/60 text-white" : "text-slate-500 hover:text-slate-300"}`}>{t.l}</button>)}</div>
+      <div className="flex gap-1 bg-slate-900/50 rounded-xl p-1 flex-wrap">{tabs.map(t => <button key={t.id} onClick={() => setChart(t.id)} className={`flex-1 py-2 rounded-lg text-[12px] font-semibold transition-all min-w-0 ${chart === t.id ? "bg-slate-700/60 text-white" : "text-slate-500 hover:text-slate-300"}`}>{t.l}</button>)}</div>
       <Card className="p-3">
-        {chart === "ewma" && <>{ewmaCD.length > 1 ? <><div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">EWMA Acute vs Chronic</div><ResponsiveContainer width="100%" height={240}><LineChart data={ewmaCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis dataKey="date" tick={{ fill: "#64748b", fontSize: 9 }} interval="preserveStartEnd" /><YAxis tick={{ fill: "#64748b", fontSize: 9 }} /><Tooltip contentStyle={ttStyle} /><Legend wrapperStyle={{ fontSize: 11, cursor: 'pointer' }} onClick={(e) => toggleLine(e.dataKey)} formatter={(value, entry) => (<span style={{ color: hiddenLines[entry.dataKey] ? '#475569' : entry.color, textDecoration: hiddenLines[entry.dataKey] ? 'line-through' : 'none' }}>{value}</span>)} /><Line type="monotone" dataKey="acute" stroke="#38bdf8" strokeWidth={2} dot={false} hide={hiddenLines['acute']} name="Acute" /><Line type="monotone" dataKey="chronic" stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 5" dot={false} hide={hiddenLines['chronic']} name="Chronic" /><Line type="monotone" dataKey="fingerAcute" stroke="#FBBF24" strokeWidth={1.5} strokeDasharray="4 4" dot={false} hide={hiddenLines['fingerAcute']} name="Finger Acute" /><Line type="monotone" dataKey="fingerChronic" stroke="#F59E0B" strokeWidth={1} strokeDasharray="4 4" dot={false} hide={hiddenLines['fingerChronic']} name="Finger Chronic" /></LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log 2+ days</div>}</>}
-        {chart === "wellness" && <>{wellCD.length > 1 ? <><div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Daily Wellness (/60)</div><ResponsiveContainer width="100%" height={240}><LineChart data={wellCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis dataKey="date" tick={{ fill: "#64748b", fontSize: 9 }} interval="preserveStartEnd" /><YAxis domain={[0, 60]} tick={{ fill: "#64748b", fontSize: 9 }} /><Tooltip contentStyle={ttStyle} /><Line type="monotone" dataKey="wellness" stroke="#22c55e" strokeWidth={2} dot={false} /></LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log wellness</div>}</>}
-        {chart === "force" && <>{forceCD.length > 1 ? <><div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Daily Force — Left / Right / Average</div><ResponsiveContainer width="100%" height={280}><LineChart data={forceCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis dataKey="date" tick={{ fill: "#64748b", fontSize: 9 }} interval="preserveStartEnd" /><YAxis tick={{ fill: "#64748b", fontSize: 9 }} /><Tooltip contentStyle={ttStyle} /><Legend wrapperStyle={{ fontSize: 10 }} />{forceCD.some(d => d.tindeqL) && <Line type="monotone" dataKey="tindeqL" stroke="#38bdf8" strokeWidth={1.5} dot={false} name="Tindeq L" />}{forceCD.some(d => d.tindeqR) && <Line type="monotone" dataKey="tindeqR" stroke="#0ea5e9" strokeWidth={1.5} dot={false} name="Tindeq R" />}{forceCD.some(d => d.tindeqAvg) && <Line type="monotone" dataKey="tindeqAvg" stroke="#7dd3fc" strokeWidth={2} strokeDasharray="6 3" dot={false} name="Tindeq Avg" />}{forceCD.some(d => d.gripL) && <Line type="monotone" dataKey="gripL" stroke="#a78bfa" strokeWidth={1.5} dot={false} name="Grip L" />}{forceCD.some(d => d.gripR) && <Line type="monotone" dataKey="gripR" stroke="#8b5cf6" strokeWidth={1.5} dot={false} name="Grip R" />}{forceCD.some(d => d.gripAvg) && <Line type="monotone" dataKey="gripAvg" stroke="#c4b5fd" strokeWidth={2} strokeDasharray="6 3" dot={false} name="Grip Avg" />}</LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log force</div>}
+        {chart === "ewma" && <>{ewmaCD.length > 1 ? <><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">This week's load vs your normal</div><ResponsiveContainer width="100%" height={240}><LineChart data={ewmaCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis {...timeAxis} /><YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} /><Legend wrapperStyle={{ fontSize: 11, cursor: 'pointer' }} onClick={(e) => toggleLine(e.dataKey)} formatter={(value, entry) => (<span style={{ color: hiddenLines[entry.dataKey] ? '#64748b' : entry.color, textDecoration: hiddenLines[entry.dataKey] ? 'line-through' : 'none' }}>{value}</span>)} /><Line type="monotone" dataKey="acute" stroke="#38bdf8" strokeWidth={2} dot={soloDot} hide={hiddenLines['acute']} name="This week" /><Line type="monotone" dataKey="chronic" stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 5" dot={soloDot} hide={hiddenLines['chronic']} name="Your normal" /><Line type="monotone" dataKey="fingerAcute" stroke="#FBBF24" strokeWidth={1.5} strokeDasharray="4 4" dot={soloDot} hide={hiddenLines['fingerAcute']} name="Fingers: this week" /><Line type="monotone" dataKey="fingerChronic" stroke="#F59E0B" strokeWidth={1} strokeDasharray="4 4" dot={soloDot} hide={hiddenLines['fingerChronic']} name="Fingers: normal" /></LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log 2+ days</div>}</>}
+        {chart === "wellness" && <>{wellCD.length > 1 ? <><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Daily Wellness (/60)</div><ResponsiveContainer width="100%" height={240}><LineChart data={wellCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis {...timeAxis} /><YAxis domain={[0, 60]} tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} /><Line type="monotone" dataKey="wellness" stroke="#22c55e" strokeWidth={2} dot={soloDot} /></LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log wellness</div>}</>}
+        {chart === "force" && <>{forceCD.length > 1 ? <><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Daily strength: left, right and average</div><ResponsiveContainer width="100%" height={280}><LineChart data={forceCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis {...timeAxis} /><YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} /><Legend wrapperStyle={{ fontSize: 11 }} />{forceCD.some(d => d.tindeqL) && <Line type="monotone" dataKey="tindeqL" stroke="#38bdf8" strokeWidth={1.5} dot={soloDot} name="Tindeq L" />}{forceCD.some(d => d.tindeqR) && <Line type="monotone" dataKey="tindeqR" stroke="#0ea5e9" strokeWidth={1.5} dot={soloDot} name="Tindeq R" />}{forceCD.some(d => d.tindeqAvg) && <Line type="monotone" dataKey="tindeqAvg" stroke="#7dd3fc" strokeWidth={2} strokeDasharray="6 3" dot={soloDot} name="Tindeq Avg" />}{forceCD.some(d => d.gripL) && <Line type="monotone" dataKey="gripL" stroke="#a78bfa" strokeWidth={1.5} dot={soloDot} name="Grip L" />}{forceCD.some(d => d.gripR) && <Line type="monotone" dataKey="gripR" stroke="#8b5cf6" strokeWidth={1.5} dot={soloDot} name="Grip R" />}{forceCD.some(d => d.gripAvg) && <Line type="monotone" dataKey="gripAvg" stroke="#c4b5fd" strokeWidth={2} strokeDasharray="6 3" dot={soloDot} name="Grip Avg" />}</LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log force</div>}
           {forceComparisonData.length > 0 && <div className="mt-4 pt-4 border-t border-slate-800/50">
-            <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-0.5">Session Fatigue: Baseline vs Post-Session</div>
-            <div className="text-[10px] text-slate-600 mb-3">Average of L/R readings per session.</div>
+            <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-0.5">Strength before and after sessions</div>
+            <div className="text-[12px] text-slate-600 mb-3">Average of both hands.</div>
             <ResponsiveContainer width="100%" height={200}>
               <BarChart data={forceComparisonData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-                <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#64748b' }} />
-                <YAxis tick={{ fontSize: 10, fill: '#64748b' }} />
+                <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} />
                 <Tooltip contentStyle={{ background: '#1e293b', border: '1px solid #334155', fontSize: 11 }} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Bar dataKey="baseline" fill="#38bdf8" name="Morning Baseline" radius={[3, 3, 0, 0]} />
-                <Bar dataKey="postSession" fill="#f59e0b" name="Post-Session" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="baseline" fill="#38bdf8" name="After warm-up" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="postSession" fill="#f59e0b" name="After session" radius={[3, 3, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>}
         </>}
-        {chart === "style" && <>{styleCostCD.length > 0 ? <><div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Avg Force Cost by Style</div><ResponsiveContainer width="100%" height={240}><BarChart data={styleCostCD} layout="vertical" margin={{ top: 5, right: 20, bottom: 5, left: 5 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis type="number" tick={{ fill: "#64748b", fontSize: 9 }} domain={[0, 'auto']} /><YAxis type="category" dataKey="style" tick={{ fill: "#94a3b8", fontSize: 10 }} width={80} /><Tooltip contentStyle={ttStyle} formatter={(v, n, p) => [`${v}% (${p.payload.count} climbs)`, "Avg Cost"]} /><Bar dataKey="avgCost" fill="#f59e0b" radius={[0, 4, 4, 0]} /></BarChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log climbs with styles + force</div>}</>}
-        {chart === "grade" && <>{gradeAttCD.length > 0 ? <><div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Grade vs Attempts to Send</div><ResponsiveContainer width="100%" height={240}><BarChart data={gradeAttCD} margin={{ top: 5, right: 5, bottom: 5, left: -10 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis dataKey="grade" tick={{ fill: "#64748b", fontSize: 9 }} /><YAxis tick={{ fill: "#64748b", fontSize: 9 }} /><Tooltip contentStyle={ttStyle} formatter={(v, n, p) => [`${v} attempts`, p.payload.route]} /><Bar dataKey="attempts" radius={[4, 4, 0, 0]}>{gradeAttCD.map((e, i) => <Cell key={i} fill={e.attempts <= 1 ? "#22c55e" : e.attempts <= 3 ? "#38bdf8" : e.attempts <= 5 ? "#f59e0b" : "#ef4444"} />)}</Bar></BarChart></ResponsiveContainer><div className="flex gap-3 mt-2 text-[10px] text-slate-500 justify-center flex-wrap"><span><span className="inline-block w-2 h-2 rounded-full bg-emerald-500 mr-1" />Flash</span><span><span className="inline-block w-2 h-2 rounded-full bg-sky-500 mr-1" />2-3</span><span><span className="inline-block w-2 h-2 rounded-full bg-amber-500 mr-1" />4-5</span><span><span className="inline-block w-2 h-2 rounded-full bg-red-500 mr-1" />6+</span></div></> : <div className="text-center text-slate-600 py-12 text-sm">Log sent climbs with attempts</div>}</>}
-        {chart === "assess" && <>{assessCD.length > 1 ? <><div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Assessment Trends</div><ResponsiveContainer width="100%" height={240}><LineChart data={assessCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis dataKey="date" tick={{ fill: "#64748b", fontSize: 9 }} /><YAxis tick={{ fill: "#64748b", fontSize: 9 }} /><Tooltip contentStyle={ttStyle} /><Legend wrapperStyle={{ fontSize: 10 }} />{assessCD.some(d => d.maxHang) && <Line type="monotone" dataKey="maxHang" stroke="#22c55e" strokeWidth={2} dot={{ r: 4 }} name="Max Hang" />}{assessCD.some(d => d.peakForce) && <Line type="monotone" dataKey="peakForce" stroke="#38bdf8" strokeWidth={2} dot={{ r: 4 }} name="Peak Force (avg)" />}{assessCD.some(d => d.critForce) && <Line type="monotone" dataKey="critForce" stroke="#a78bfa" strokeWidth={2} dot={{ r: 4 }} name="Critical Force" />}</LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">{assessCD.length === 1 ? "Need 2+ assessments" : "Log assessments"}</div>}</>}
+        {chart === "style" && <>{styleCostCD.length > 0 ? <><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Strength lost per climb, by style</div><ResponsiveContainer width="100%" height={240}><BarChart data={styleCostCD} layout="vertical" margin={{ top: 5, right: 20, bottom: 5, left: 5 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis type="number" tick={{ fill: "#94a3b8", fontSize: 11 }} domain={[0, 'auto']} /><YAxis type="category" dataKey="style" tick={{ fill: "#94a3b8", fontSize: 11 }} width={80} /><Tooltip contentStyle={ttStyle} formatter={(v, n, p) => [`${v}% (${p.payload.count} climbs)`, "Strength lost"]} /><Bar dataKey="avgCost" fill="#f59e0b" radius={[0, 4, 4, 0]} /></BarChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log climbs with styles + force</div>}</>}
+        {chart === "grade" && <>{gradeAttCD.length > 0 ? <><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Tries to send, by grade</div><ResponsiveContainer width="100%" height={240}><BarChart data={gradeAttCD} margin={{ top: 5, right: 5, bottom: 5, left: -10 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis dataKey="grade" tick={{ fill: "#94a3b8", fontSize: 11 }} /><YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} formatter={(v, n, p) => [`${v} ${v === 1 ? "try" : "tries"}`, p.payload.route]} /><Bar dataKey="attempts" radius={[4, 4, 0, 0]}>{gradeAttCD.map((e, i) => <Cell key={i} fill={e.attempts <= 1 ? "#22c55e" : e.attempts <= 3 ? "#38bdf8" : e.attempts <= 5 ? "#f59e0b" : "#ef4444"} />)}</Bar></BarChart></ResponsiveContainer><div className="flex gap-3 mt-2 text-[12px] text-slate-500 justify-center flex-wrap"><span><span className="inline-block w-2 h-2 rounded-full bg-emerald-500 mr-1" />First try</span><span><span className="inline-block w-2 h-2 rounded-full bg-sky-500 mr-1" />2-3</span><span><span className="inline-block w-2 h-2 rounded-full bg-amber-500 mr-1" />4-5</span><span><span className="inline-block w-2 h-2 rounded-full bg-red-500 mr-1" />6+</span></div></> : <div className="text-center text-slate-600 py-12 text-sm">Log a send to see this</div>}</>}
+        {chart === "assess" && <>{assessCD.length > 1 ? <><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Assessment Trends</div><ResponsiveContainer width="100%" height={240}><LineChart data={assessCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis dataKey="date" tick={{ fill: "#94a3b8", fontSize: 11 }} /><YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} /><Legend wrapperStyle={{ fontSize: 11 }} />{assessCD.some(d => d.maxHang) && <Line type="monotone" dataKey="maxHang" stroke="#22c55e" strokeWidth={2} dot={{ r: 4 }} name="Max Hang" />}{assessCD.some(d => d.peakForce) && <Line type="monotone" dataKey="peakForce" stroke="#38bdf8" strokeWidth={2} dot={{ r: 4 }} name="Peak Force (avg)" />}{assessCD.some(d => d.critForce) && <Line type="monotone" dataKey="critForce" stroke="#a78bfa" strokeWidth={2} dot={{ r: 4 }} name="Critical Force" />}</LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">{assessCD.length === 1 ? "Need 2+ assessments" : "Log assessments"}</div>}</>}
       </Card>
-      {ewmaCD.length > 1 && <Card className="p-3"><div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">EWMA Ratio</div><ResponsiveContainer width="100%" height={160}><LineChart data={ewmaCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis dataKey="date" tick={{ fill: "#64748b", fontSize: 9 }} interval="preserveStartEnd" /><YAxis domain={[0, 2]} tick={{ fill: "#64748b", fontSize: 9 }} /><Tooltip contentStyle={ttStyle} /><Line type="monotone" dataKey="ratio" stroke="#f59e0b" strokeWidth={2} dot={false} /></LineChart></ResponsiveContainer><div className="flex gap-4 mt-2 text-[10px] text-slate-500 justify-center"><span><span className="inline-block w-2 h-2 rounded-full bg-emerald-400 mr-1" />0.8–1.3</span><span><span className="inline-block w-2 h-2 rounded-full bg-amber-400 mr-1" />&gt;1.3</span><span><span className="inline-block w-2 h-2 rounded-full bg-sky-400 mr-1" />&lt;0.8</span></div></Card>}
+      {ewmaCD.length > 1 && <Card className="p-3"><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Recent load as % of your normal</div><ResponsiveContainer width="100%" height={160}><LineChart data={ewmaCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis {...timeAxis} /><YAxis domain={[0, dataMax => Math.max(200, dataMax)]} unit="%" tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} /><ReferenceLine y={100} stroke="#94a3b8" strokeDasharray="4 4" /><Line type="monotone" dataKey="vsNormal" name="% of normal" stroke="#38bdf8" strokeWidth={2} dot={soloDot} /></LineChart></ResponsiveContainer><div className="mt-2 text-[12px] text-slate-500 text-center">100% is your own average over recent weeks. It shows change, not injury risk.</div></Card>}
     </div>
   );
 }
@@ -4256,7 +4387,7 @@ function ManageCoachAccess({ users }) {
       <button onClick={() => setOpen(v => !v)} className="w-full flex items-center justify-between">
         <div className="text-left">
           <div className="text-xs font-semibold text-slate-200">Manage coach access</div>
-          <div className="text-[10px] text-slate-500">Let a coach see specific athletes. Read-only.</div>
+          <div className="text-[12px] text-slate-500">Let a coach see specific athletes. Read-only.</div>
         </div>
         {open ? <ChevronUp size={16} className="text-slate-500" /> : <ChevronDown size={16} className="text-slate-500" />}
       </button>
@@ -4273,17 +4404,17 @@ function ManageCoachAccess({ users }) {
             </select>
           </div>
           <button onClick={add} disabled={!coach || !athlete} className="w-full py-2 rounded-lg bg-sky-500/15 border border-sky-500/30 text-xs text-sky-300 font-semibold disabled:opacity-40">Give access</button>
-          {msg && <div className="text-[11px] text-slate-400">{msg}</div>}
-          <div className="text-[10px] text-slate-500 uppercase tracking-wider pt-1">Current access</div>
-          {grants.length === 0 && <div className="text-[11px] text-slate-600">No coaches have access yet. Only you can see other athletes.</div>}
+          {msg && <div className="text-[12px] text-slate-400">{msg}</div>}
+          <div className="text-[12px] text-slate-500 uppercase tracking-wider pt-1">Current access</div>
+          {grants.length === 0 && <div className="text-[12px] text-slate-600">No coaches have access yet. Only you can see other athletes.</div>}
           {grants.map(g => {
             const key = g.coach_id + g.athlete_id;
             return (
               <div key={key} className="flex items-center justify-between bg-slate-900/50 rounded-lg px-2.5 py-2">
                 <span className="text-xs text-slate-300"><b>{name(g.coach_id)}</b> → {name(g.athlete_id)}</span>
                 {confirmKey === key
-                  ? <span className="flex gap-1"><button onClick={() => setConfirmKey(null)} className="px-2 py-1 rounded bg-slate-700 text-[11px]">Keep</button><button onClick={() => remove(g)} className="px-2 py-1 rounded bg-red-500 text-white text-[11px] font-semibold">Remove</button></span>
-                  : <button onClick={() => setConfirmKey(key)} className="text-[11px] text-red-300">Remove</button>}
+                  ? <span className="flex gap-1"><button onClick={() => setConfirmKey(null)} className="px-2 py-1 rounded bg-slate-700 text-[12px]">Keep</button><button onClick={() => remove(g)} className="px-2 py-1 rounded bg-red-500 text-white text-[12px] font-semibold">Remove</button></span>
+                  : <button onClick={() => setConfirmKey(key)} className="text-[12px] text-red-300">Remove</button>}
               </div>
             );
           })}
@@ -4324,7 +4455,7 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
         <div className="flex items-center gap-2">
           <h2 className="text-lg font-bold">Coach View</h2>
           {isAdmin && (
-            <span className="px-2 py-0.5 bg-violet-500/20 text-violet-400 border border-violet-500/30 rounded-full text-[10px] font-semibold">Admin</span>
+            <span className="px-2 py-0.5 bg-violet-500/20 text-violet-400 border border-violet-500/30 rounded-full text-[12px] font-semibold">Admin</span>
           )}
         </div>
         {isAdmin && (
@@ -4332,15 +4463,15 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
             <div className="flex items-center justify-between gap-2">
               <div>
                 <div className="text-xs font-semibold text-slate-200">Export all athletes</div>
-                <div className="text-[10px] text-slate-500">CSV files in a zip, for analysis. Read-only.</div>
+                <div className="text-[12px] text-slate-500">CSV files in a zip, for analysis. Read-only.</div>
               </div>
               <button onClick={runExport} className="px-3 py-2 bg-sky-500/15 border border-sky-500/30 rounded-lg text-xs text-sky-300 font-semibold flex items-center gap-1"><Download size={12} />Export</button>
             </div>
             <div className="flex gap-1 mt-2 bg-slate-900/50 rounded-lg p-0.5">
-              <button onClick={() => setAnonExport(true)} className={`flex-1 py-1.5 rounded-md text-[11px] font-semibold ${anonExport ? "bg-slate-700 text-white" : "text-slate-500"}`}>Anonymised</button>
-              <button onClick={() => setAnonExport(false)} className={`flex-1 py-1.5 rounded-md text-[11px] font-semibold ${!anonExport ? "bg-slate-700 text-white" : "text-slate-500"}`}>With usernames</button>
+              <button onClick={() => setAnonExport(true)} className={`flex-1 py-1.5 rounded-md text-[12px] font-semibold ${anonExport ? "bg-slate-700 text-white" : "text-slate-500"}`}>Anonymised</button>
+              <button onClick={() => setAnonExport(false)} className={`flex-1 py-1.5 rounded-md text-[12px] font-semibold ${!anonExport ? "bg-slate-700 text-white" : "text-slate-500"}`}>With usernames</button>
             </div>
-            {exportMsg && <div className="text-[11px] text-slate-400 mt-2">{exportMsg}</div>}
+            {exportMsg && <div className="text-[12px] text-slate-400 mt-2">{exportMsg}</div>}
           </div>
         )}
         {isAdmin && <ManageCoachAccess users={coachUsers} />}
@@ -4366,8 +4497,7 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
   const lastDate = dates.length > 0 ? dates[dates.length - 1] : null;
   const lastDay = lastDate ? dd[lastDate] : null;
   const lastEWMA = lastDate ? ewma[lastDate] : null;
-  const totalClimbs = Object.values(coachData.climbs || {}).reduce((a, d) => a + (d.climbs?.length || 0), 0);
-  const totalSends = Object.values(coachData.climbs || {}).reduce((a, d) => a + (d.climbs?.filter(c => c.sent).length || 0), 0);
+  const { climbs: totalClimbs, sends: totalSends } = climbTotals(coachData.climbs);
   const lastWellness = lastDay ? [lastDay.sleepQuality, hoursToScore(lastDay.sleepDuration), lastDay.soreness, lastDay.fingerSoreness, lastDay.stress, lastDay.motivation].filter(v => v !== "" && v !== 0) : [];
   const wellnessTotal = lastWellness.reduce((a, b) => a + Number(b), 0);
 
@@ -4382,15 +4512,15 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
   const activeInjuryList = Object.entries(activeInjuries).filter(([_, v]) => v.pain > 0);
 
   // Force chart data
-  const forceCD = dates.slice(-30).map(d => {
+  const forceCD = timeSeries(datesInRange(dates, 30, todayStr()).map(d => {
     const day = dd[d]; if (!day) return null;
     const mt = day.markerType || "Tindeq";
     const val = dayMarkerAvg(day, mt);
-    return val > 0 ? { date: fmtShort(d), force: Math.round(val * 10) / 10 } : null;
-  }).filter(Boolean);
+    return val > 0 ? { d, force: Math.round(val * 10) / 10 } : null;
+  }).filter(Boolean));
 
-  // EWMA chart data
-  const ewmaCD = dates.slice(-30).map(d => ({ date: fmtShort(d), acute: ewma[d]?.acute || 0, chronic: ewma[d]?.chronic || 0 }));
+  // Load chart data
+  const ewmaCD = timeSeries(datesInRange(dates, 30, todayStr()).map(d => ({ d, acute: ewma[d]?.acute || 0, chronic: ewma[d]?.chronic || 0 })));
 
   const ttStyle = { background: "#1e293b", border: "1px solid #334155", borderRadius: 8, fontSize: 11 };
 
@@ -4408,26 +4538,26 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
           <div className="flex items-center justify-between gap-2">
             <div>
               <div className="text-xs font-semibold text-slate-200">Export {coachViewUser.username}'s data</div>
-              <div className="text-[10px] text-slate-500">CSV files in a zip. Read-only.</div>
+              <div className="text-[12px] text-slate-500">CSV files in a zip. Read-only.</div>
             </div>
             <button onClick={runOneExport} className="px-3 py-2 bg-sky-500/15 border border-sky-500/30 rounded-lg text-xs text-sky-300 font-semibold flex items-center gap-1"><Download size={12} />Export</button>
           </div>
           <div className="flex gap-1 mt-2 bg-slate-900/50 rounded-lg p-0.5">
-            <button onClick={() => setAnonExport(true)} className={`flex-1 py-1.5 rounded-md text-[11px] font-semibold ${anonExport ? "bg-slate-700 text-white" : "text-slate-500"}`}>Anonymised</button>
-            <button onClick={() => setAnonExport(false)} className={`flex-1 py-1.5 rounded-md text-[11px] font-semibold ${!anonExport ? "bg-slate-700 text-white" : "text-slate-500"}`}>With username</button>
+            <button onClick={() => setAnonExport(true)} className={`flex-1 py-1.5 rounded-md text-[12px] font-semibold ${anonExport ? "bg-slate-700 text-white" : "text-slate-500"}`}>Anonymised</button>
+            <button onClick={() => setAnonExport(false)} className={`flex-1 py-1.5 rounded-md text-[12px] font-semibold ${!anonExport ? "bg-slate-700 text-white" : "text-slate-500"}`}>With username</button>
           </div>
-          {exportMsg && <div className="text-[11px] text-slate-400 mt-2">{exportMsg}</div>}
+          {exportMsg && <div className="text-[12px] text-slate-400 mt-2">{exportMsg}</div>}
         </div>
       )}
 
       <div className="grid grid-cols-3 gap-2">
-        <Card className="text-center py-3 px-1"><div className="text-[10px] text-slate-500 uppercase">Wellness</div><div className="text-lg font-bold text-emerald-400 font-mono">{lastWellness.length === 6 ? wellnessTotal : "—"}<span className="text-xs text-slate-600">/60</span></div></Card>
-        <Card className="text-center py-3 px-1"><div className="text-[10px] text-slate-500 uppercase">EWMA</div><div className={`text-lg font-bold font-mono ${lastEWMA?.ratio > 1.3 ? "text-amber-400" : lastEWMA?.ratio < 0.8 ? "text-sky-400" : "text-emerald-400"}`}>{lastEWMA?.ratio || "—"}</div></Card>
-        <Card className="text-center py-3 px-1"><div className="text-[10px] text-slate-500 uppercase">Last Active</div><div className="text-sm font-bold text-slate-300">{lastDate ? fmtShort(lastDate) : "—"}</div></Card>
+        <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Wellness</div><div className="text-lg font-bold text-emerald-400 font-mono">{lastWellness.length === 6 ? wellnessTotal : "—"}<span className="text-xs text-slate-600">/60</span></div></Card>
+        <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Load vs normal</div><div className="text-lg font-bold font-mono text-slate-200">{vsNormal(lastEWMA?.ratio)}</div></Card>
+        <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Last Active</div><div className="text-sm font-bold text-slate-300">{lastDate ? fmtShort(lastDate) : "—"}</div></Card>
       </div>
 
       {activeInjuryList.length > 0 && <Card className="border-l-4 border-l-red-500">
-        <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-2">Active Injuries</div>
+        <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-2">Active Injuries</div>
         {activeInjuryList.map(([name, v]) => (
           <div key={name} className="flex items-center justify-between text-sm py-1">
             <span className="text-slate-300">{name}</span>
@@ -4437,40 +4567,40 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
       </Card>}
 
       {ewmaCD.length > 1 && <Card className="p-3">
-        <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Training Load (30d)</div>
+        <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Training Load (30d)</div>
         <ResponsiveContainer width="100%" height={160}>
           <LineChart data={ewmaCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-            <XAxis dataKey="date" tick={{ fill: "#64748b", fontSize: 9 }} interval="preserveStartEnd" />
-            <YAxis tick={{ fill: "#64748b", fontSize: 9 }} />
-            <Tooltip contentStyle={ttStyle} />
-            <Line type="monotone" dataKey="acute" stroke="#38bdf8" strokeWidth={2} dot={false} name="Acute" />
-            <Line type="monotone" dataKey="chronic" stroke="#94a3b8" strokeWidth={1.5} strokeDasharray="5 5" dot={false} name="Chronic" />
+            <XAxis {...timeAxis} />
+            <YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} />
+            <Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} />
+            <Line type="monotone" dataKey="acute" stroke="#38bdf8" strokeWidth={2} dot={soloDot} name="This week" />
+            <Line type="monotone" dataKey="chronic" stroke="#94a3b8" strokeWidth={1.5} strokeDasharray="5 5" dot={soloDot} name="Your normal" />
           </LineChart>
         </ResponsiveContainer>
       </Card>}
 
       {forceCD.length > 1 && <Card className="p-3">
-        <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Force Marker (30d)</div>
+        <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Force Marker (30d)</div>
         <ResponsiveContainer width="100%" height={120}>
           <LineChart data={forceCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-            <XAxis dataKey="date" tick={{ fill: "#64748b", fontSize: 9 }} interval="preserveStartEnd" />
-            <YAxis tick={{ fill: "#64748b", fontSize: 9 }} />
-            <Tooltip contentStyle={ttStyle} />
-            <Line type="monotone" dataKey="force" stroke="#38bdf8" strokeWidth={2} dot={false} />
+            <XAxis {...timeAxis} />
+            <YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} />
+            <Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} />
+            <Line type="monotone" dataKey="force" stroke="#38bdf8" strokeWidth={2} dot={soloDot} />
           </LineChart>
         </ResponsiveContainer>
       </Card>}
 
       {(coachData.assess || []).length > 0 && <Card>
-        <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-2">Latest Assessment</div>
+        <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-2">Latest Assessment</div>
         {(() => {
           const a = coachData.assess[coachData.assess.length - 1]; const unit = coachData.settings?.unit || "lbs";
           return <div className="grid grid-cols-3 gap-3 text-center">
-            {a.maxHang && <div><div className="text-[10px] text-slate-500">Max Hang</div><div className="text-sm font-bold font-mono">+{a.maxHang} {unit}</div></div>}
-            {a.criticalForce && <div><div className="text-[10px] text-slate-500">Critical Force</div><div className="text-sm font-bold font-mono">{a.criticalForce} {unit}</div></div>}
-            {a.bodyweight && <div><div className="text-[10px] text-slate-500">Bodyweight</div><div className="text-sm font-bold font-mono">{a.bodyweight} {unit}</div></div>}
+            {a.maxHang && <div><div className="text-[12px] text-slate-500">Max Hang</div><div className="text-sm font-bold font-mono">+{a.maxHang} {unit}</div></div>}
+            {a.criticalForce && <div><div className="text-[12px] text-slate-500">Critical Force</div><div className="text-sm font-bold font-mono">{a.criticalForce} {unit}</div></div>}
+            {a.bodyweight && <div><div className="text-[12px] text-slate-500">Bodyweight</div><div className="text-sm font-bold font-mono">{a.bodyweight} {unit}</div></div>}
           </div>;
         })()}
       </Card>}
@@ -4488,7 +4618,7 @@ function CoachUserCard({ userId, username, isSelf, onDrillDown }) {
       const lastDate = dates.length > 0 ? dates[dates.length - 1] : null;
       const ewma = computeEWMA(data.daily || {}, dates);
       const lastEWMA = lastDate ? ewma[lastDate] : null;
-      const totalClimbs = Object.values(data.climbs || {}).reduce((a, d) => a + (d.climbs?.length || 0), 0);
+      const totalClimbs = climbTotals(data.climbs).climbs;
       setSummary({ dates: dates.length, lastDate, ratio: lastEWMA?.ratio, totalClimbs });
     });
   }, [userId]);
@@ -4500,13 +4630,13 @@ function CoachUserCard({ userId, username, isSelf, onDrillDown }) {
         <div className="flex-1 min-w-0">
           <div className="text-sm font-semibold flex items-center gap-2">{username}{isSelf && <Badge color="blue">You</Badge>}</div>
           {summary ? (
-            <div className="flex gap-3 text-[10px] text-slate-500 mt-0.5">
+            <div className="flex gap-3 text-[12px] text-slate-500 mt-0.5">
               <span>{summary.dates} days</span>
               <span>{summary.totalClimbs} climbs</span>
-              {summary.ratio && <span className={summary.ratio > 1.3 ? "text-amber-400" : summary.ratio < 0.8 ? "text-sky-400" : "text-emerald-400"}>EWMA {summary.ratio}</span>}
+              {summary.ratio && <span>Load {vsNormal(summary.ratio)} vs normal</span>}
               {summary.lastDate && <span>Last: {fmtShort(summary.lastDate)}</span>}
             </div>
-          ) : <div className="text-[10px] text-slate-600 mt-0.5">Loading...</div>}
+          ) : <div className="text-[12px] text-slate-600 mt-0.5">Loading...</div>}
         </div>
         <ChevronRight size={16} className="text-slate-600 shrink-0" />
       </div>

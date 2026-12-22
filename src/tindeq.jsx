@@ -172,7 +172,7 @@ export function TindeqCapture({ mode, unit, title, onDone, onClose }) {
             )}
             <div className="text-center mt-3">
               <div className="font-mono text-5xl font-black tabular-nums">{toUnit(Math.max(0, live)).toFixed(1)}</div>
-              <div className="text-[11px] text-slate-500">{unit} live</div>
+              <div className="text-[12px] text-slate-500">{unit} live</div>
               <div className="h-2 rounded-full bg-slate-800 mt-3 overflow-hidden">
                 <div className="h-full bg-sky-400 transition-all duration-75" style={{ width: `${Math.min(100, (Math.max(0, live) / Math.max(20, ...[results.L, results.R].filter(Boolean).map(a => a.peakKg))) * 100)}%` }} />
               </div>
@@ -180,9 +180,9 @@ export function TindeqCapture({ mode, unit, title, onDone, onClose }) {
             <div className="grid grid-cols-2 gap-2 mt-4">
               {["L", "R"].map(h => (
                 <button key={h} onClick={() => setHand(h)} className={`rounded-2xl p-3 text-left border ${hand === h ? "border-sky-400 bg-sky-400/10" : "border-slate-700 bg-slate-800/50"}`}>
-                  <div className="text-[10px] uppercase tracking-wider text-slate-500">{h === "L" ? "Left" : "Right"}</div>
+                  <div className="text-[12px] uppercase tracking-wider text-slate-500">{h === "L" ? "Left" : "Right"}</div>
                   <div className="font-mono font-bold">{fmt(results[h])}</div>
-                  {results[h] && <div className="text-[10px] text-slate-500 flex items-center gap-1 mt-0.5"><RotateCcw size={10} /> tap, then pull again to redo</div>}
+                  {results[h] && <div className="text-[12px] text-slate-500 flex items-center gap-1 mt-0.5"><RotateCcw size={10} /> tap, then pull again to redo</div>}
                 </button>
               ))}
             </div>
@@ -190,8 +190,8 @@ export function TindeqCapture({ mode, unit, title, onDone, onClose }) {
               <button onClick={async () => { setStage("taring"); await tare(); setTimeout(() => setStage("ready"), 300); }} className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-semibold">Re-zero</button>
               <button disabled={!done} onClick={() => onDone(value(results.L), value(results.R))} className="flex-[2] py-2.5 rounded-xl bg-emerald-400 text-slate-950 text-sm font-bold disabled:opacity-40 flex items-center justify-center gap-1"><Check size={16} /> Use {results.L && results.R ? "both" : "this"}</button>
             </div>
-            {mode === "rfd" && <p className="text-[10px] text-slate-500 mt-2">RFD = force gained in the first 200 ms of the pull, in newtons per second.</p>}
-            {lowPower && <p className="text-[11px] text-amber-300 mt-2">Tindeq battery is low.</p>}
+            {mode === "rfd" && <p className="text-[12px] text-slate-500 mt-2">RFD = force gained in the first 200 ms of the pull, in newtons per second.</p>}
+            {lowPower && <p className="text-[12px] text-amber-300 mt-2">Tindeq battery is low.</p>}
           </div>
         )}
       </div>

@@ -62,7 +62,7 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
       <div className="flex items-center gap-2"><Gamepad2 size={20} className="text-sky-400" /><h2 className="text-lg font-bold">Games</h2></div>
       <div className="bg-slate-800/40 border border-slate-700/30 rounded-2xl p-3 flex items-center justify-between">
         <div>
-          <div className="text-[10px] text-slate-500 uppercase tracking-wider">Your max pull</div>
+          <div className="text-[12px] text-slate-500 uppercase tracking-wider">Your max pull</div>
           <div className="text-sm font-semibold text-slate-200">{max ? `${fmt(max.kg)} · ${max.source === "tested" ? "tested" : "entered"} ${max.date}` : "Not set yet"}</div>
         </div>
         <button onClick={() => { setGame(null); setScreen("setup"); }} className="text-xs text-sky-300 font-semibold">{max ? "Change" : "Set it"}</button>
@@ -79,7 +79,7 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
       ))}
       {history.length > 0 && (
         <div className="bg-slate-800/40 border border-slate-700/30 rounded-2xl p-3">
-          <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-2">Recent games</div>
+          <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-2">Recent games</div>
           {history.slice(0, 8).map((h, i) => (
             <div key={i} className="flex items-center justify-between py-1.5 border-b border-slate-800 last:border-0 text-sm">
               <span className="text-slate-400">{new Date(h.date).toLocaleDateString("en-US", { month: "short", day: "numeric" })} · {h.game === "ridge-runner" ? `Ridge Runner${h.hand && h.hand !== "B" ? ` (${h.hand})` : ""}` : "Five Birds"}{h.live ? "" : " · simulated"}</span>
@@ -180,7 +180,7 @@ function MaxTest({ unit, onDone, onCancel }) {
         <p className="text-sm text-slate-300">{stage === "zeroing" ? "Zeroing. Hands off…" : `Pull as hard as you can for 3 seconds. Rest, then do it again. ${pulls.length ? `${pulls.length} done.` : ""}`}</p>
         <div className="text-center">
           <div className="font-mono text-5xl font-black tabular-nums">{du(Math.max(0, live)).toFixed(1)}</div>
-          <div className="text-[11px] text-slate-500">{unit} live</div>
+          <div className="text-[12px] text-slate-500">{unit} live</div>
         </div>
         {pulls.length > 0 && <div className="flex gap-2 justify-center">{pulls.map((k, i) => <span key={i} className={`px-2.5 py-1 rounded-lg font-mono text-sm ${k === best ? "bg-emerald-400/20 text-emerald-200" : "bg-slate-800 text-slate-400"}`}>{du(k).toFixed(1)}</span>)}</div>}
         <button disabled={!best} onClick={() => onDone(best)} className="w-full py-3 rounded-2xl bg-emerald-400 text-slate-950 font-bold disabled:opacity-40">{best ? `Use ${du(best).toFixed(1)} ${unit} as my max` : "Waiting for a pull…"}</button>
@@ -242,16 +242,16 @@ function GamePlayer({ game, unit, maxKg, bestRFD, bestSource, prefs, onPrefs, on
       <div className="flex items-center justify-between px-2">
         <button onClick={onBack} className="flex items-center gap-1.5 text-xs text-sky-400"><ChevronLeft size={14} /> Games</button>
         <div className="flex items-center gap-2">
-          {game.needsMax && <button onClick={onChangeMax} className="text-[11px] text-slate-400">Max {(unit === "lbs" ? maxKg * KG2LB : maxKg).toFixed(0)} {unit}</button>}
+          {game.needsMax && <button onClick={onChangeMax} className="text-[12px] text-slate-400">Max {(unit === "lbs" ? maxKg * KG2LB : maxKg).toFixed(0)} {unit}</button>}
           {bluetoothAvailable()
-            ? <button onClick={connect} disabled={live} className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 ${live ? "bg-emerald-500/15 text-emerald-300" : "bg-sky-500/15 text-sky-300 border border-sky-500/30"}`}><Bluetooth size={11} />{live ? "Tindeq connected" : "Connect Tindeq"}</button>
-            : <span className="text-[10px] text-slate-500">No Bluetooth here: simulated</span>}
+            ? <button onClick={connect} disabled={live} className={`text-[12px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 ${live ? "bg-emerald-500/15 text-emerald-300" : "bg-sky-500/15 text-sky-300 border border-sky-500/30"}`}><Bluetooth size={11} />{live ? "Tindeq connected" : "Connect Tindeq"}</button>
+            : <span className="text-[12px] text-slate-500">No Bluetooth here: simulated</span>}
         </div>
       </div>
       {game.id === "five-birds" && (
         <div className="flex gap-1 mx-2 bg-slate-900/50 rounded-lg p-0.5">
           {Object.entries(BIRD_LEVELS).map(([k, v]) => (
-            <button key={k} onClick={() => onPrefs({ difficulty: k })} className={`flex-1 py-1.5 rounded-md text-[11px] font-semibold ${level === k ? "bg-slate-700 text-white" : "text-slate-500"}`}>{v.label} · {v.pcts[0]}–{v.pcts[4]}%</button>
+            <button key={k} onClick={() => onPrefs({ difficulty: k })} className={`flex-1 py-1.5 rounded-md text-[12px] font-semibold ${level === k ? "bg-slate-700 text-white" : "text-slate-500"}`}>{v.label} · {v.pcts[0]}–{v.pcts[4]}%</button>
           ))}
         </div>
       )}
