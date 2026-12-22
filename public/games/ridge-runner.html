@@ -63,7 +63,7 @@ canvas{display:block;width:100%;height:100%}
       <div class="overlay" id="ov">
         <div>
           <h2 id="ov-h">Ridge Runner</h2>
-          <p id="ov-p">Pull <b>fast</b> to jump. The quicker you build force, the higher your goat jumps. Let go fully between jumps.</p>
+          <p id="ov-p">Pull <b>fast</b> to jump. The quicker you build force, the higher your goat jumps. At a <b>river</b>, jump and then <b>keep pulling</b>: her umbrella stays open while you hold, and she floats across. Let go fully between jumps.</p>
           <div class="btns" id="handbtns">
             <button class="btn" data-hand="L">Left hand</button>
             <button class="btn sel" data-hand="B">Both</button>
@@ -92,10 +92,16 @@ canvas{display:block;width:100%;height:100%}
 const EMBED = window.parent !== window;
 const G = 9.80665;
 let liveForce = false, BEST = {L:0, R:0, B:0}, hand = "B";
+let UNIT = "kg", MAXKG = 0, calibPeak = 0;
+const du = kg => UNIT === "lbs" ? kg*2.20462 : kg;
+// River crossings: hold at least this much force to keep the umbrella open.
+// 40% of max pull when known, otherwise half of the practice-jump peak.
+const HOLD_PCT = 0.4;
+const holdKg = () => MAXKG ? MAXKG*HOLD_PCT : calibPeak ? calibPeak*0.5 : 12;
 const $ = id => document.getElementById(id);
 addEventListener("message", e => {
   const m = e.data || {};
-  if(m.type === "config"){ if(m.bestRFD) BEST = {L:0, R:0, B:0, ...m.bestRFD}; updateIntro(); }
+  if(m.type === "config"){ if(m.bestRFD) BEST = {L:0, R:0, B:0, ...m.bestRFD}; if(m.unit) UNIT = m.unit === "lbs" ? "lbs" : "kg"; if(m.maxKg) MAXKG = +m.maxKg; updateIntro(); }
   if(m.type === "source"){ liveForce = !!m.live; $("srcchip").textContent = liveForce ? "Tindeq" : "Simulated"; $("simnote").hidden = liveForce; }
   if(m.type === "force" && liveForce) onSample(Math.max(0, +m.kg || 0), +m.us || performance.now()*1000);
 });
@@ -111,6 +117,7 @@ const ONSET = 1.5, RELEASE = 0.8, WIN = 200000; // kg, kg, µs
 let armed = true, pull = null; // {t0, f0, rfd, done}
 function onSample(kg, us){
   curForce = kg;
+  if(mode === "calib" && pull) pull.peak = Math.max(pull.peak || 0, kg);
   if(!pull && armed && kg >= ONSET){ pull = {t0:us, f0:kg, est:0, done:false}; armed = false; startJump(); }
   if(pull && !pull.done){
     const dt = us - pull.t0;
@@ -146,7 +153,7 @@ let W = 0, H = 0;
 function resize(){ const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2); W = r.width; H = r.height; cv.width = Math.round(W*d); cv.height = Math.round(H*d); cx.setTransform(d,0,0,d,0,0); }
 new ResizeObserver(resize).observe(cv); resize();
 const groundY = () => H*0.8, goatX = () => W*0.22;
-const MAXJ = () => H*0.5;               // apex for a pull at 110% of best
+const MAXJ = () => H*0.44;               // apex for a pull at 110% of best
 const APEX_T = 0.58;                     // seconds to apex for the max jump (floaty, Mario-style)
 const grav = () => 2*MAXJ()/(APEX_T*APEX_T);
 const SPACING = 6;                       // seconds between rocks (rest between max-speed pulls)
@@ -175,6 +182,7 @@ function landRFD(rfd){
   $("meter").style.width = Math.min(100, best ? rfd/best/1.25*100 : 60) + "%";
   if(mode === "calib"){
     calib.push(rfd);
+    setTimeout(() => { if(pull?.peak) calibPeak = Math.max(calibPeak, pull.peak); }, 350);
     popText(`${Math.round(rfd)} N/s`, goatX(), groundY() - apexFor(rfd) - 30, "#0F7A84");
     if(calib.length >= 3){ BEST[hand] = Math.max(...calib); updateIntro(); setTimeout(() => startRun(), 900); }
     else setCue(`Practice ${calib.length + 1} of 3`, "#15212A");
@@ -194,7 +202,13 @@ function startRun(){
 }
 $("go").onclick = () => { ensureAudio(); requestWake(); BEST[hand] ? startRun() : startCalib(); };
 
+const RIVER_AT = [2, 5]; // which obstacles are rivers (0-based)
+const RIVER_S = 2.4;      // seconds of hold to float across
 function spawnRock(){
+  if(RIVER_AT.includes(spawned)){
+    rocks.push({x:W + 40, w:speed*RIVER_S, h:0, need:0.5, kind:"river", judged:false, seed:Math.random()});
+    spawned++; return;
+  }
   // Rock heights step up across the run: 45% → 85% of best pull speed.
   const f = 0.45 + 0.40*(spawned/(JUMPS - 1)) + (Math.random() - 0.5)*0.06;
   const need = Math.min(0.95, Math.max(0.4, f));
@@ -212,23 +226,46 @@ function step(dt){
   if(mode === "intro" || mode === "over"){ goat.run += dt*4; return; }
   world += speed*dt; goat.run += dt*speed/(W*0.03);
   // goat physics
+  const riv = mode === "run" ? rocks.find(r => r.kind === "river" && !r.judged && r.x < goatX() + W*0.45) : null;
+  goat.glide = !!(goat.air && riv && !goat.steer && curForce >= holdKg());
+  if(riv && goat.air && !goat.steer && riv.x < goatX()){ riv.overT = (riv.overT || 0) + dt; if(curForce >= holdKg()) riv.holdT = (riv.holdT || 0) + dt; riv.forceSum = (riv.forceSum || 0) + curForce*dt; }
   if(goat.air){
-    goat.y += goat.vy*dt; goat.vy -= grav()*dt;
-    if(goat.y <= 0 && goat.vy < 0){ goat.y = 0; goat.vy = 0; goat.air = false; goat.steer = false; goat.squish = 0.8; }
+    goat.y += goat.vy*dt;
+    // umbrella open: rise as normal, then sink slowly while the pull is held
+    if(goat.glide && goat.vy <= 0){ goat.vy -= grav()*0.12*dt; goat.vy = Math.max(goat.vy, -MAXJ()*0.22); }
+    else goat.vy -= grav()*dt;
+    if(goat.y <= 0 && goat.vy < 0){ goat.y = 0; goat.vy = 0; goat.air = false; goat.steer = false; goat.glide = false; goat.squish = 0.8; }
   }
   goat.squish = Math.max(0, goat.squish - dt*4);
+  goat.splash = Math.max(0, (goat.splash || 0) - dt*1.5);
   if(mode !== "run") return;
   // rocks
   spawnT -= dt;
-  if(spawnT <= 0 && spawned < JUMPS){ spawnRock(); spawnT = SPACING; }
+  if(spawnT <= 0 && spawned < JUMPS){ spawnRock(); spawnT = SPACING + (rocks[rocks.length - 1]?.kind === "river" ? RIVER_S + 1 : 0); }
   rocks.forEach(r => r.x -= speed*dt);
   const gx = goatX(), gw = W*0.09;
   const r = nextRock();
   // cue when the rock is about to reach the jump zone
-  if(r && !goat.air){ const lead = (r.x - gx)/speed; setCue(lead < 0.8 && lead > 0.15 ? "PULL!" : "", "#C8432B"); }
+  if(r && !goat.air){ const lead = (r.x - gx)/speed; setCue(lead < 0.8 && lead > 0.15 ? (r.kind === "river" ? "PULL & HOLD!" : "PULL!") : "", "#C8432B"); }
+  else if(goat.air && riv && !goat.steer) setCue(goat.glide ? "HOLD IT!" : "PULL HARDER!", goat.glide ? "#2E8B57" : "#C8432B");
   else if(goat.air) setCue("");
   rocks.forEach(rk => {
     if(rk.judged) return;
+    if(rk.kind === "river"){
+      const overWater = gx > rk.x + 6 && gx < rk.x + rk.w - 6;
+      if(overWater && goat.y <= 0.5 && !goat.air){
+        rk.judged = true; rk.hit = true; hearts--; beep(160, .3);
+        jumps.push({need:rk.need, rfd:rk.rfd || 0, cleared:false, river:true, holdS:+(rk.holdT || 0).toFixed(1)});
+        popText("Splash!", gx, groundY() - 30, "#3D7DD8"); goat.squish = 1.2; goat.splash = 1; renderHud();
+        if(hearts <= 0) setTimeout(finish, 600);
+      } else if(rk.x + rk.w < gx){
+        rk.judged = true; score += 200;
+        jumps.push({need:rk.need, rfd:rk.rfd || 0, cleared:true, river:true, holdS:+(rk.holdT || 0).toFixed(1)});
+        popText(`Floated! ${(rk.holdT || 0).toFixed(1)} s`, gx + 30, groundY() - 60, "#2E8B57"); beep(880, .12); beep(1100, .12); renderHud();
+        if(jumps.length >= JUMPS) setTimeout(finish, 900);
+      }
+      return;
+    }
     const over = gx + gw*0.28 > rk.x && gx - gw*0.28 < rk.x + rk.w;
     if(over && goat.y < rk.h){
       rk.judged = true; rk.hit = true; hearts--; beep(180, .25);
@@ -244,25 +281,36 @@ function step(dt){
       if(jumps.length >= JUMPS) setTimeout(finish, 900);
     }
   });
+  // after a splash, the river slides by quickly so she's back on dry land
+  rocks.forEach(rk => { if(rk.kind === "river" && rk.hit && rk.x + rk.w > gx - 10) rk.x -= speed*dt*3; });
   rocks = rocks.filter(rk => rk.x > -rk.w - 40);
   // show the needed speed for the next rock on the meter
   const nx = nextRock(), nd = $("need");
-  if(nx && BEST[hand]){ nd.hidden = false; nd.style.left = Math.min(100, nx.need/1.25*100) + "%"; } else nd.hidden = true;
+  if(nx && nx.kind === "river"){
+    const tgt = holdKg(), scale = tgt*2;
+    $("meter").style.width = Math.min(100, curForce/scale*100) + "%"; nd.hidden = false; nd.style.left = "50%";
+    $("rfdtxt").textContent = `hold ≥ ${du(tgt).toFixed(0)} ${UNIT} · now ${du(curForce).toFixed(0)}`;
+  } else {
+    if($("rfdtxt").textContent.startsWith("hold")) updateIntro();
+    if(nx && BEST[hand]){ nd.hidden = false; nd.style.left = Math.min(100, nx.need/1.25*100) + "%"; } else nd.hidden = true;
+  }
 }
 
 function finish(){
   if(mode === "over") return;
   mode = "over"; setCue(""); releaseWake();
   const cleared = jumps.filter(j => j.cleared).length;
-  const rfds = jumps.map(j => j.rfd).filter(Boolean);
+  const rfds = jumps.filter(j => !j.river).map(j => j.rfd).filter(Boolean);
+  const rivers = jumps.filter(j => j.river);
   const best = rfds.length ? Math.max(...rfds) : 0;
   $("ov").hidden = false; $("handbtns").hidden = false;
   $("ov-h").textContent = hearts > 0 ? "Summit!" : "Out of hearts";
-  $("ov-p").innerHTML = `Cleared <b>${cleared}</b> of ${jumps.length} rocks · score <b>${score}</b><br>Fastest pull: <b>${Math.round(best)} N/s</b>`;
+  $("ov-p").innerHTML = `Cleared <b>${cleared}</b> of ${jumps.length} rocks · score <b>${score}</b><br>Fastest pull: <b>${Math.round(best)} N/s</b>${rivers.length ? `<br>Rivers: <b>${rivers.filter(r => r.cleared).length}/${rivers.length}</b> floated · longest hold <b>${Math.max(...rivers.map(r => r.holdS || 0)).toFixed(1)} s</b>` : ""}`;
   $("go").textContent = "Run again"; updateIntro();
   if(EMBED) parent.postMessage({type:"result", game:"ridge-runner", date:new Date().toISOString(), live:liveForce, hand, score, cleared, total:jumps.length,
     bestRFD:Math.round(best), handBest:Math.round(BEST[hand] || 0), band:jumps.length ? +(cleared/jumps.length).toFixed(3) : 0,
-    jumps:jumps.map(j => ({need:+j.need.toFixed(2), rfd:Math.round(j.rfd), cleared:j.cleared}))}, "*");
+    holdKg:+holdKg().toFixed(1), rivers:jumps.filter(j => j.river).map(j => ({cleared:j.cleared, holdS:j.holdS})),
+    jumps:jumps.map(j => ({need:+j.need.toFixed(2), rfd:Math.round(j.rfd), cleared:j.cleared, river:!!j.river, holdS:j.holdS}))}, "*");
   beep(990, .25);
 }
 
@@ -273,7 +321,23 @@ function ridge(off, base, amp, freq, color, seed){
   for(let x = 0; x <= W + 10; x += 10){ const t = (x + off)/W*freq; cx.lineTo(x, H*base - H*amp*(0.55*Math.sin(t*2.1 + seed) + 0.3*Math.sin(t*4.7 + seed*2) + 0.15*Math.sin(t*9.3 + seed*3) + 0.5)); }
   cx.lineTo(W, H); cx.closePath(); cx.fill();
 }
+function drawRiver(r){
+  const gy = groundY(), x = r.x, w = r.w;
+  cx.save();
+  // banks
+  cx.fillStyle = "#8C6E4E"; cx.fillRect(x - 6, gy, 10, H - gy); cx.fillRect(x + w - 4, gy, 10, H - gy);
+  // water with moving ripples and lily pads
+  const wg = cx.createLinearGradient(0, gy, 0, H); wg.addColorStop(0, "#7EC8F0"); wg.addColorStop(1, "#3D8FD0");
+  cx.fillStyle = wg; cx.fillRect(x + 4, gy + 4, w - 8, H - gy);
+  cx.strokeStyle = "rgba(255,255,255,.55)"; cx.lineWidth = 2;
+  for(let k = 0; k < Math.floor(w/28); k++){ const rx = x + 14 + k*28 + Math.sin(world*0.02 + k)*4, ry = gy + 14 + (k % 3)*10;
+    cx.beginPath(); cx.moveTo(rx - 7, ry); cx.quadraticCurveTo(rx, ry - 4, rx + 7, ry); cx.stroke(); }
+  cx.fillStyle = "#5BAE6A"; [[0.25, 22], [0.6, 30], [0.85, 16]].forEach(([f, dy]) => { cx.beginPath(); cx.arc(x + w*f, gy + dy, 7, 0.3, Math.PI*2 - 0.3); cx.lineTo(x + w*f, gy + dy); cx.fill(); });
+  if(r.hit){ cx.fillStyle = "rgba(255,255,255,.8)"; for(let i = 0; i < 6; i++){ cx.beginPath(); cx.arc(goatX() + Math.cos(i)*16, gy - 4 - Math.abs(Math.sin(i*1.7))*12*(goat.splash || 0), 3, 0, 7); cx.fill(); } }
+  cx.restore();
+}
 function drawRock(r){
+  if(r.kind === "river") return drawRiver(r);
   const gy = groundY(), x = r.x, w = r.w, h = r.h;
   cx.save();
   if(r.kind === "rock"){
@@ -293,6 +357,17 @@ function drawRock(r){
   cx.restore();
 }
 // A small, round, fluffy goat with a red scarf.
+function drawUmbrella(x, y, s, open){
+  cx.save(); cx.translate(x, y); cx.scale(s, s);
+  const r = open ? 30 : 12;
+  cx.strokeStyle = "#5A4A40"; cx.lineWidth = 2.2; cx.beginPath(); cx.moveTo(0, 0); cx.lineTo(0, 34); cx.stroke();
+  cx.beginPath(); cx.arc(4, 34, 4, 0, Math.PI); cx.stroke();
+  const segs = 6;
+  for(let i = 0; i < segs; i++){ const a0 = Math.PI + i*Math.PI/segs, a1 = a0 + Math.PI/segs;
+    cx.fillStyle = i % 2 ? "#FFFFFF" : "#E8505B"; cx.beginPath(); cx.moveTo(0, 0); cx.arc(0, 0, r, a0, a1); cx.closePath(); cx.fill(); }
+  cx.strokeStyle = "#B8383F"; cx.lineWidth = 1.2; cx.beginPath(); cx.arc(0, 0, r, Math.PI, 0); cx.stroke();
+  cx.restore();
+}
 function drawGoat(x, y, s, run, air, squish, vy){
   cx.save(); cx.translate(x, y);
   const sq = 1 + squish*0.18, st = 1 - squish*0.15;
@@ -368,6 +443,7 @@ function draw(){
   // shadow
   cx.fillStyle = "rgba(0,0,0,.18)"; const shw = 30*sc*Math.max(0.4, 1 - goat.y/MAXJ()*0.6);
   cx.beginPath(); cx.ellipse(goatX() + 4*sc, gy + 3, shw, 5*sc, 0, 0, 7); cx.fill();
+  if(goat.glide || (goat.air && rocks.some(r => r.kind === "river" && !r.judged && r.x < goatX() + W*0.45))) drawUmbrella(goatX() + 22*sc, gy - goat.y - 84*sc, sc, goat.glide);
   drawGoat(goatX(), gy - goat.y - 2*sc + (goat.air ? 0 : Math.abs(Math.sin(goat.run))*-2*sc), sc, goat.run, goat.air, goat.squish, goat.vy);
   // floating texts
   pops.forEach(p => { cx.globalAlpha = Math.max(0, p.life); cx.fillStyle = p.c; cx.font = `800 ${Math.round(20*sc)}px 'Big Shoulders Display', sans-serif`; cx.textAlign = "center"; cx.fillText(p.t, p.x, p.y - (1 - p.life)*30); cx.globalAlpha = 1; });
