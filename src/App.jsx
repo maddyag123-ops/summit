@@ -321,6 +321,9 @@ const HAND_FINGERS = [
 
 const FINGER_STRUCTURES = {
   thumb: [
+    { key: "thumb_a1", label: "A1 Pulley", sentence: "A1 pulley" },
+    { key: "oblique", label: "Oblique Pulley", sentence: "oblique pulley" },
+    { key: "thumb_a2", label: "A2 Pulley", sentence: "A2 pulley" },
     { key: "mcp", label: "MCP", sentence: "MCP joint" },
     { key: "ip", label: "IP", sentence: "IP joint" },
     { key: "flexor_tendon", label: "Flexor Tendon", sentence: "flexor tendon" },
@@ -328,8 +331,11 @@ const FINGER_STRUCTURES = {
     { key: "other", label: "Other", sentence: "other" },
   ],
   _default: [
+    { key: "a1", label: "A1 Pulley", sentence: "A1 pulley" },
     { key: "a2", label: "A2 Pulley", sentence: "A2 pulley" },
+    { key: "a3", label: "A3 Pulley", sentence: "A3 pulley" },
     { key: "a4", label: "A4 Pulley", sentence: "A4 pulley" },
+    { key: "a5", label: "A5 Pulley", sentence: "A5 pulley" },
     { key: "flexor_tendon", label: "Flexor Tendon", sentence: "flexor tendon" },
     { key: "lumbrical", label: "Lumbrical", sentence: "lumbrical" },
     { key: "collateral", label: "Collateral Ligament", sentence: "collateral ligament" },
@@ -595,34 +601,74 @@ function InjuryHandDiagram({ side, finger, onSelectFinger }) {
   );
 }
 
-function FingerSchematic({ isThumb, structureKey }) {
-  const hi = (keys) => keys.includes(structureKey);
-  const base = 140, tip = 10;
-  const mcpY = isThumb ? 100 : 125;
-  const midY = isThumb ? null : 85;
-  const distalJointY = isThumb ? 55 : 40;
+
+// Step 3 of the hand: a large finger, palm side, where each pulley, joint,
+// tendon and ligament can be tapped directly. The list beside it does the same.
+function TapFinger({ isThumb, structureKey, onSelect, sideLabel, fingerLabel }) {
+  const sel = (k) => structureKey === k;
+  const fill = (k, base) => sel(k) ? PAIN_COLOR : base;
+  const tip = 20, x0 = 58, x1 = 102, cxm = 80;
+  // y positions down the finger (tip at top, palm at bottom)
+  const J = isThumb ? { ip: 95, mcp: 195, base: 250 } : { dip: 80, pip: 150, mcp: 235, base: 272 };
+  const pulleys = isThumb
+    ? [{ k: "thumb_a2", y: 72, h: 16, label: "A2" }, { k: "oblique", y: 125, h: 34, label: "Oblique", skew: true }, { k: "thumb_a1", y: 186, h: 18, label: "A1" }]
+    : [{ k: "a5", y: 74, h: 12, label: "A5" }, { k: "a4", y: 100, h: 26, label: "A4" }, { k: "a3", y: 144, h: 12, label: "A3" }, { k: "a2", y: 166, h: 46, label: "A2" }, { k: "a1", y: 226, h: 18, label: "A1" }];
+  const joints = isThumb ? [{ k: "ip", y: J.ip, label: "IP" }, { k: "mcp", y: J.mcp, label: "MCP" }] : [{ k: "dip", y: J.dip, label: "DIP" }, { k: "pip", y: J.pip, label: "PIP" }, { k: "mcp", y: J.mcp, label: "MCP" }];
+  const collY = isThumb ? J.mcp : J.pip;
+  const hit = { cursor: "pointer" };
   return (
-    <svg viewBox="0 0 70 150" className="w-14 shrink-0" aria-hidden="true">
-      <rect x="20" y={tip} width="30" height={base - tip} rx="14" fill="#1e293b" stroke="#334155" strokeWidth="1.5" />
-      {/* Joint lines */}
-      <line x1="20" y1={mcpY} x2="50" y2={mcpY} stroke={hi(["mcp"]) ? PAIN_COLOR : "#334155"} strokeWidth={hi(["mcp"]) ? 3 : 1} />
-      {!isThumb && <line x1="20" y1={midY} x2="50" y2={midY} stroke={hi(["pip"]) ? PAIN_COLOR : "#334155"} strokeWidth={hi(["pip"]) ? 3 : 1} />}
-      <line x1="20" y1={distalJointY} x2="50" y2={distalJointY} stroke={hi(isThumb ? ["ip"] : ["dip"]) ? PAIN_COLOR : "#334155"} strokeWidth={hi(isThumb ? ["ip"] : ["dip"]) ? 3 : 1} />
-      {/* Flexor tendon — full-length line on the palmar surface */}
-      <line x1="35" y1={tip + 4} x2="35" y2={base - 4} stroke={hi(["flexor_tendon"]) ? PAIN_COLOR : "#475569"} strokeWidth={hi(["flexor_tendon"]) ? 3 : 1} strokeDasharray={hi(["flexor_tendon"]) ? "0" : "2 2"} />
-      {/* A2/A4 pulley bands (non-thumb only) */}
-      {!isThumb && <rect x="20" y={mcpY - 18} width="30" height="12" fill={hi(["a2"]) ? PAIN_COLOR : "transparent"} opacity={hi(["a2"]) ? 0.6 : 0} />}
-      {!isThumb && <rect x="20" y={midY - 15} width="30" height="10" fill={hi(["a4"]) ? PAIN_COLOR : "transparent"} opacity={hi(["a4"]) ? 0.6 : 0} />}
-      {/* Lumbrical — near the base, palm side (non-thumb only) */}
-      {!isThumb && <circle cx="35" cy={base - 10} r="6" fill={hi(["lumbrical"]) ? PAIN_COLOR : "transparent"} opacity={hi(["lumbrical"]) ? 0.6 : 0} />}
-      {/* Collateral ligament — marks at a joint's sides */}
-      <circle cx="21" cy={isThumb ? distalJointY : midY} r="3" fill={hi(["collateral"]) ? PAIN_COLOR : "transparent"} />
-      <circle cx="49" cy={isThumb ? distalJointY : midY} r="3" fill={hi(["collateral"]) ? PAIN_COLOR : "transparent"} />
-    </svg>
+    <div>
+      <div className="text-[10px] text-slate-500 text-center mb-1">{sideLabel} {fingerLabel}, palm side. Tap where it hurts.</div>
+      <svg viewBox="0 0 170 318" className="w-full max-w-[300px] mx-auto block select-none" style={{ touchAction: "manipulation" }}>
+        {/* palm edge */}
+        <rect x="30" y={J.base - 6} width="110" height="40" rx="14" fill="#16202b" />
+        {/* finger */}
+        <rect x={x0} y={tip} width={x1 - x0} height={J.base - tip} rx="21" fill="#1e293b" stroke="#334155" strokeWidth="1.5" />
+        {/* flexor tendon: tap any visible part of the centre line */}
+        <g onClick={() => onSelect("flexor_tendon")} style={hit}>
+          <rect x={cxm - 7} y={tip + 8} width="14" height={J.base - tip - 8} fill="transparent" />
+          <line x1={cxm} y1={tip + 10} x2={cxm} y2={J.base + 20} stroke={fill("flexor_tendon", "#64748b")} strokeWidth={sel("flexor_tendon") ? 5 : 2.5} strokeDasharray={sel("flexor_tendon") ? "0" : "4 3"} />
+        </g>
+        {/* joint creases */}
+        {joints.map(j => <line key={j.k} x1={x0 + 2} y1={j.y} x2={x1 - 2} y2={j.y} stroke={sel(j.k) ? PAIN_COLOR : "#3b4a5e"} strokeWidth={sel(j.k) ? 3 : 1.2} pointerEvents="none" />)}
+        {/* pulleys: bands across the finger */}
+        {pulleys.map(p => (
+          <g key={p.k} onClick={() => onSelect(p.k)} style={hit}>
+            {p.skew
+              ? <polygon points={`${x0},${p.y + p.h} ${x1},${p.y} ${x1},${p.y + 12} ${x0},${p.y + p.h + 12}`} fill={fill(p.k, "#2d4a63")} opacity={sel(p.k) ? 0.9 : 0.85} stroke={sel(p.k) ? "#fff" : "#3e6a8a"} strokeWidth="1" />
+              : <rect x={x0 + 1} y={p.y} width={x1 - x0 - 2} height={p.h} rx="3" fill={fill(p.k, "#2d4a63")} opacity={sel(p.k) ? 0.9 : 0.85} stroke={sel(p.k) ? "#fff" : "#3e6a8a"} strokeWidth="1" />}
+            <line x1={x1 + 2} y1={p.y + (p.skew ? 6 : p.h / 2)} x2={128} y2={p.y + (p.skew ? 6 : p.h / 2)} stroke="#475569" strokeWidth="0.8" />
+            <text x={131} y={p.y + (p.skew ? 6 : p.h / 2) + 3.5} fontSize="10" fontWeight="700" fill={sel(p.k) ? PAIN_COLOR : "#cbd5e1"}>{p.label}</text>
+          </g>
+        ))}
+        {/* joints: tap the dot or label on the left */}
+        {joints.map(j => (
+          <g key={j.k + "_hit"} onClick={() => onSelect(j.k)} style={hit}>
+            <circle cx={x0 - 2} cy={j.y} r="9" fill="transparent" />
+            <circle cx={x0 - 2} cy={j.y} r={sel(j.k) ? 5.5 : 4} fill={fill(j.k, "#64748b")} />
+            <text x={x0 - 12} y={j.y + 3.5} fontSize="10" fontWeight="700" textAnchor="end" fill={sel(j.k) ? PAIN_COLOR : "#94a3b8"}>{j.label}</text>
+          </g>
+        ))}
+        {/* collateral ligament: right side of the joint */}
+        <g onClick={() => onSelect("collateral")} style={hit}>
+          <circle cx={x1 + 2} cy={collY} r="9" fill="transparent" />
+          <ellipse cx={x1 + 1} cy={collY} rx="3.5" ry="8" fill={fill("collateral", "#64748b")} />
+          <text x={x1 + 12} y={collY + 22} fontSize="9" fill={sel("collateral") ? PAIN_COLOR : "#94a3b8"}>Collateral</text>
+        </g>
+        {/* lumbrical: in the palm beside the tendon (fingers only) */}
+        {!isThumb && (
+          <g onClick={() => onSelect("lumbrical")} style={hit}>
+            <ellipse cx={cxm - 26} cy={J.base + 16} rx="13" ry="7" fill={fill("lumbrical", "#334155")} stroke={sel("lumbrical") ? "#fff" : "#475569"} strokeWidth="1" />
+            <text x={cxm - 26} y={J.base + 32} fontSize="9" textAnchor="middle" fill={sel("lumbrical") ? PAIN_COLOR : "#94a3b8"}>Lumbrical</text>
+          </g>
+        )}
+        <text x={cxm + 16} y={J.base + 32} fontSize="9" fill={sel("flexor_tendon") ? PAIN_COLOR : "#94a3b8"}>Flexor tendon</text>
+      </svg>
+    </div>
   );
 }
 
-function InjuryHandPicker({ value, onChange }) {
+export function InjuryHandPicker({ value, onChange }) {
   const selectFinger = (fingerKey) => {
     onChange({ ...value, finger: fingerKey, structure: null, other: "" });
   };
@@ -647,16 +693,15 @@ function InjuryHandPicker({ value, onChange }) {
       {value.finger && (
         <div>
           <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-2">Which part?</div>
-          <div className="flex gap-3 items-start">
-            <div className="flex-1 space-y-1">
-              {structures.map(s => (
-                <button key={s.key} type="button" onClick={() => selectStructure(s.key)}
-                  className={`w-full min-h-[44px] text-left px-3 rounded-lg text-xs font-medium transition-all ${value.structure === s.key ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "bg-slate-900/40 text-slate-400 border border-slate-700/30 hover:border-slate-600"}`}>
-                  {s.label}
-                </button>
-              ))}
-            </div>
-            <FingerSchematic isThumb={value.finger === "thumb"} structureKey={value.structure} />
+          <TapFinger isThumb={value.finger === "thumb"} structureKey={value.structure} onSelect={selectStructure}
+            sideLabel={value.side === "L" ? "Left" : "Right"} fingerLabel={value.finger === "thumb" ? "thumb" : `${HAND_FINGERS.find(f => f.key === value.finger)?.label.toLowerCase()} finger`} />
+          <div className="grid grid-cols-3 gap-1 mt-2">
+            {structures.map(s => (
+              <button key={s.key} type="button" onClick={() => selectStructure(s.key)}
+                className={`min-h-[40px] px-1.5 rounded-lg text-[11px] font-medium transition-all ${value.structure === s.key ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "bg-slate-900/40 text-slate-400 border border-slate-700/30 hover:border-slate-600"}`}>
+                {s.label.replace(" Ligament", "")}
+              </button>
+            ))}
           </div>
           {value.structure === "other" && (
             <input type="text" maxLength={40} value={value.other || ""}
