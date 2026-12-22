@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Five Birds Warm-Up</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800&family=Manrope:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: flight stage with a vertical force gauge on the left; the five-bird routine and live results on the right; logs below. */
+:root{
+  --bg:#E9EEF0; --surface:#FFFFFF; --line:#D3DCE0; --fg:#15212A; --muted:#5A6873;
+  --accent:#0F7A84; --accent-ink:#FFFFFF;
+  --band:#2E8B57; --hang:#E8962E; --rest:#3D7DD8; --warn:#C8432B;
+  --sky1:#EAF6FD; --sky2:#FFF7FB; --mtn1:#F0E8FA; --mtn2:#E3F3EE; --mtn3:#F8E6F0; --ground:#4B5F55;
+  --birdline:rgba(20,30,40,.28);
+  --f-display:"Big Shoulders Display","Arial Narrow",Impact,sans-serif;
+  --f-body:"Manrope",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --f-mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0F161B; --surface:#172129; --line:#26333D; --fg:#E4ECEF; --muted:#8FA0AA;
+  --accent:#35B3BD; --accent-ink:#06191C;
+  --band:#5CC48A; --hang:#F2A541; --rest:#6EA3F0; --warn:#EF6A50;
+  --sky1:#EAF6FD; --sky2:#FFF7FB; --mtn1:#F0E8FA; --mtn2:#E3F3EE; --mtn3:#F8E6F0; --ground:#4B5F55;
+  --birdline:rgba(235,245,250,.45); color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0F161B; --surface:#172129; --line:#26333D; --fg:#E4ECEF; --muted:#8FA0AA;
+  --accent:#35B3BD; --accent-ink:#06191C;
+  --band:#5CC48A; --hang:#F2A541; --rest:#6EA3F0; --warn:#EF6A50;
+  --sky1:#EAF6FD; --sky2:#FFF7FB; --mtn1:#F0E8FA; --mtn2:#E3F3EE; --mtn3:#F8E6F0; --ground:#4B5F55;
+  --birdline:rgba(235,245,250,.45); color-scheme:dark}
+
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--f-body);font-size:15px;line-height:1.5;padding:4px 2px 24px}
+body.embedded header,body.embedded .progress,body.embedded .maxrow{display:none}
+.wrap{max-width:1140px;margin:0 auto;display:grid;gap:20px}
+header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px}
+h1{font-family:var(--f-display);font-weight:800;font-size:clamp(34px,6vw,52px);line-height:.95;margin:0;text-transform:uppercase;letter-spacing:.01em}
+h1 span{color:var(--accent)}
+.sub{color:var(--muted);margin:4px 0 0;max-width:62ch}
+.note{font-size:13px;color:var(--muted);border:1px dashed var(--line);border-radius:10px;padding:8px 12px;max-width:430px}
+.note b{color:var(--fg)}
+h2{font-family:var(--f-display);font-weight:800;text-transform:uppercase;letter-spacing:.03em;font-size:24px;margin:0}
+.label{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:700}
+
+.main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:20px;align-items:start}
+@media (max-width:860px){.main{grid-template-columns:1fr}}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:14px;display:grid;gap:12px;min-width:0}
+
+.stagewrap{display:grid;grid-template-columns:64px minmax(0,1fr);gap:10px}
+.gauge{position:relative;border-radius:12px;background:var(--bg);overflow:hidden;cursor:ns-resize;touch-action:none;user-select:none;-webkit-user-select:none;border:2px solid var(--line)}
+.gauge:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.gauge .fill{position:absolute;left:0;right:0;bottom:0;height:0;background:var(--hang);opacity:.85}
+.gauge .bandmark{position:absolute;left:0;right:0;border-top:2px dashed var(--band);border-bottom:2px dashed var(--band);background:color-mix(in srgb,var(--band) 18%,transparent)}
+.gauge .read{position:absolute;left:0;right:0;top:6px;text-align:center;font-family:var(--f-display);font-weight:800;font-size:20px;line-height:1;font-variant-numeric:tabular-nums}
+.gauge .read small{display:block;font:600 10px var(--f-body);letter-spacing:.08em;color:var(--muted)}
+.gauge .hint{position:absolute;left:0;right:0;bottom:6px;text-align:center;font:700 10px var(--f-body);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.gauge.on{border-color:var(--hang)}
+.stage{--fg:#15212A; --surface:#FFFFFF; --muted:#4D5B66; --warn:#C8432B; --rest:#3D7DD8; --band:#2E8B57; --hang:#D9822B; --line:#D3DCE0; --bg:#EEF2F4; color-scheme:light; position:relative;width:100%;aspect-ratio:16/10;border-radius:12px;overflow:hidden;background:var(--bg)}
+canvas#sky{display:block;width:100%;height:100%}
+.hud{position:absolute;inset:0;pointer-events:none;font-family:var(--f-mono);font-size:13px;color:var(--fg)}
+.hud .tl,.hud .tr{position:absolute;top:10px;background:color-mix(in srgb,var(--surface) 82%,transparent);padding:5px 10px;border-radius:8px}
+.hud .tl{left:10px}.hud .tr{right:10px;text-align:right}
+.hud .tl b{font-family:var(--f-display);font-size:22px;font-weight:800;margin-left:6px;font-variant-numeric:tabular-nums}
+.hud .msg{position:absolute;left:50%;bottom:14%;transform:translateX(-50%);font-family:var(--f-display);font-weight:800;font-size:clamp(17px,3.2vw,28px);letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;text-shadow:0 1px 0 var(--surface)}
+.hud .big{position:absolute;left:50%;top:36%;transform:translate(-50%,-50%);text-align:center;font-family:var(--f-display);font-weight:800;text-transform:uppercase;letter-spacing:.04em;line-height:1;text-shadow:0 2px 0 var(--surface)}
+.hud .big b{display:block;font-size:clamp(36px,7vw,64px)}
+.hud .big span{font-size:clamp(14px,2.4vw,20px);color:var(--muted)}
+
+.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.btn{border:1px solid var(--line);background:var(--surface);color:var(--fg);font:700 14px var(--f-body);padding:11px 18px;border-radius:12px;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn:focus-visible,input:focus-visible,.linkbtn:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.chip{font:600 12px var(--f-body);color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:5px 10px}
+.chip b{color:var(--fg)}
+.maxrow{display:flex;align-items:center;gap:10px}
+.maxrow select{flex:1}
+.setstat{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap;padding:4px 4px 0}
+.setstat div{display:flex;align-items:baseline;gap:10px}
+.setstat b{font-family:var(--f-display);font-weight:800;font-size:clamp(28px,4vw,40px);line-height:1;font-variant-numeric:tabular-nums}
+.setstat .bird{font-family:var(--f-display);font-weight:800;font-size:clamp(20px,2.8vw,28px);text-transform:uppercase;letter-spacing:.03em;color:var(--hang)}
+.maxrow select{font:700 15px var(--f-mono);padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+
+.routine{display:grid;gap:8px}
+.set{display:grid;grid-template-columns:104px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px;border-radius:12px;background:var(--bg);border:2px solid transparent}
+.set.now{border-color:var(--hang)}
+.set.done{opacity:.95}
+.set canvas{width:104px;height:72px;display:block}
+.set .nm{font-family:var(--f-display);font-weight:800;font-size:20px;text-transform:uppercase;letter-spacing:.03em;line-height:1}
+.set .gr{font-size:12px;color:var(--muted)}
+.set .tg{text-align:right;font-family:var(--f-mono);font-size:12px;color:var(--muted)}
+.set .tg input{width:64px;font:800 20px var(--f-display);text-align:right;padding:2px 6px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--fg)}
+.set .tg b{display:block;font-family:var(--f-display);font-size:22px;color:var(--fg);line-height:1;font-variant-numeric:tabular-nums}
+.set .res{grid-column:2 / 4;font-family:var(--f-mono);font-size:12px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap}
+.set .res b{color:var(--fg)}
+.small{font-size:13px;color:var(--muted);margin:0}
+
+.progress{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:18px;display:grid;gap:14px}
+.stats{display:flex;gap:24px;flex-wrap:wrap}
+.stats div{min-width:110px}
+.stats b{display:block;font-family:var(--f-display);font-weight:800;font-size:30px;line-height:1;font-variant-numeric:tabular-nums}
+.chartbox{overflow-x:auto}
+#chart{display:block;width:100%;min-width:520px;height:auto}
+.linkbtn{background:none;border:0;color:var(--accent);font:600 13px var(--f-body);cursor:pointer;padding:0;text-decoration:underline}
+@media (max-width:520px){.stagewrap{grid-template-columns:48px minmax(0,1fr)}.gauge .read{font-size:16px}}
+.restov{position:absolute;inset:0;z-index:5;background:transparent;pointer-events:none;display:grid;place-items:center;text-align:center;padding:12px;container-type:size}
+.restov .ovl{font-family:var(--f-display);font-weight:800;text-transform:uppercase;letter-spacing:.04em;line-height:.9;font-size:clamp(30px,17cqh,110px)}
+.restov .ovn{font-family:var(--f-display);font-weight:800;line-height:.85;font-size:clamp(64px,46cqh,300px);font-variant-numeric:tabular-nums}
+.restov .ovs{font-size:clamp(12px,4cqh,18px);color:var(--muted);font-weight:600;margin-top:6px}
+.restov .ovb{display:flex;gap:8px;justify-content:center;margin-top:10px;pointer-events:auto}
+.restov .ovl,.restov .ovn,.restov .ovs{text-shadow:0 0 14px var(--surface),0 0 4px var(--surface),0 2px 0 var(--surface)}
+.restov .ovs{color:var(--fg)}
+.restov .ovb .btn{padding:7px 12px;font-size:13px}
+.restov.letgo .ovl,.restov.letgo .ovn{color:var(--warn)}
+.restov.resting .ovl,.restov.resting .ovn{color:var(--rest)}
+</style>
+
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Five Birds <span>Warm-Up</span></h1>
+      <p class="sub">A load-cell finger warm-up. Every set your fingers get warmer, so a bigger, stronger bird takes over: sparrow, kingfisher, crow, hawk, eagle. Your pull lifts the bird; keep it in the green band.</p>
+    </div>
+    <div class="note"><b>Simulated load cell:</b> press and drag up on the force gauge to pull harder, or hold the space bar to ramp up and let go to ease off. The app would read a Tindeq, Force Board or similar over Bluetooth.</div>
+  </header>
+
+  <div class="main">
+    <section class="card" aria-label="Warm-up">
+      <div class="stagewrap">
+        <div class="gauge" id="gauge" tabindex="0" role="slider" aria-label="Pull force" aria-valuemin="0" aria-valuemax="120" aria-valuenow="0">
+          <div class="bandmark" id="g-band" hidden></div>
+          <div class="fill" id="g-fill"></div>
+          <div class="read"><span id="g-kg">0</span><small id="g-unit">KG</small></div>
+          <div class="hint">Pull</div>
+        </div>
+        <div class="stage">
+          <canvas id="sky"></canvas>
+          <div class="hud">
+            <div class="tl"><span id="h-phase">READY</span><b id="h-time">–</b></div>
+            <div class="big" id="h-big" hidden><b id="h-bigname"></b><span id="h-bigsub"></span></div>
+            <div class="msg" id="h-msg">Press Start</div>
+          </div>
+          <div class="restov" id="rest-ov" hidden aria-live="polite">
+            <div>
+              <div class="ovl" id="ov-label">Rest</div>
+              <div class="ovn" id="ov-num">0</div>
+              <div class="ovs" id="ov-sub"></div>
+              <div class="ovb"><button class="btn" id="ov-skip">Skip rest</button><button class="btn" id="ov-stop">Stop</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="setstat">
+        <div><span class="label">Set</span><b id="h-set">– / 5</b><span id="h-bird" class="bird">5 birds</span></div>
+        <div><span class="label">Pull</span><b id="h-rep">– / 3</b></div>
+      </div>
+      <div class="controls">
+        <button class="btn primary" id="start">Start warm-up</button>
+        <button class="btn" id="skip" hidden>Skip rest</button>
+        <span class="chip">Load cell: <b id="srcchip">Simulated</b></span>
+      </div>
+    </section>
+
+    <aside class="card">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">
+        <span class="label">The routine · 3 pulls per set · 7 s on, 3 s off</span>
+      </div>
+      <div class="routine" id="routine"></div>
+      <label class="maxrow"><span class="label">Level</span><select id="level"><option value="beginner">Beginner</option><option value="intermediate" selected>Intermediate</option><option value="advanced">Advanced</option><option value="elite">Elite</option><option value="pro">Pro</option><option value="custom">Custom</option></select></label>
+      <p class="small" id="levelnote"></p><p class="small">No Tindeq connected? Drag up on the gauge to fly.</p>
+    </aside>
+  </div>
+
+  <section class="progress" aria-label="History">
+    <div>
+      <h2>Warm-up history</h2>
+      <span class="label">Share of pull time spent inside the target band</span>
+    </div>
+    <div class="stats" id="stats"></div>
+    <div class="chartbox"><svg id="chart" viewBox="0 0 760 240" role="img" aria-label="Time in band per warm-up"></svg></div>
+    <p class="small" id="exnote">Points marked as examples are sample history. Your warm-ups save in this browser. <button class="linkbtn" id="clearex">Remove examples</button></p>
+  </section>
+</div>
+
+<script>
+/* ---------- species ---------- */
+const G = (x1,y1,x2,y2,a,b) => ({lg:[x1,y1,x2,y2], st:[[0,a],[1,b]]});
+const BIRDS = [
+  {id:"sparrow", name:"Sparrow", grip:"Open hand", size:.8, hz:15, amp:1, ink:"#2A1F17", shoulder:[106,80],
+   wing:{L:62, W:20, prim:7, sec:6, fingered:false, covert:["#9A6A44","#5E3B22"], flight:["#6B4428","#2E1C10"], edge:"#E2C8A0", shaft:"#EADBC0", mark:"bars", markCol:"#F2E6CC"},
+   parts:[
+    ["p","M70 90 L38 82 L44 92 L38 101 Z","#5A3A24",1],
+    ["e",[100,90,34,21],G(0,69,0,111,"#A9764E","#7C5133"),1,1],
+    ["p","M70 94 Q100 118 130 94 Q102 106 70 94 Z","#E9DAC0",0],
+    ["l","M82 84 L88 80 M94 82 L100 78 M106 84 L112 80","#3D2717",2],
+    ["c",[130,76,16],"#8E5A36",1],
+    ["p","M115 72 Q126 56 145 68 Q130 62 115 72 Z","#9A9A9A",1],
+    ["c",[133,81,5.5],"#F1E8D8",0],
+    ["p","M138 86 Q143 93 148 85 L146 80 Z","#1E1A17",1],
+    ["p","M144 72 L157 77 L144 81 Z","#4A3A2E",1],
+    ["c",[137,72,3.6],"#F1E8D8",0],["c",[137,72,2.4],"#111111",0]]},
+  {id:"kingfisher", name:"Kingfisher", grip:"Half crimp", size:.85, hz:21, amp:.95, ink:"#10202E", shoulder:[104,80],
+   wing:{L:58, W:19, prim:7, sec:5, fingered:false, covert:["#3BC2EE","#1A6FAE"], flight:["#1E7FC2","#0C3D63"], edge:"#B8EEFF", shaft:"#9BE3F8", mark:"spots", markCol:"#D4F6FF"},
+   parts:[
+    ["p","M72 88 L52 84 L54 96 Z","#1A6FAE",1],
+    ["e",[98,90,30,18],G(0,72,0,108,"#38B4E8","#14609A"),1,1],
+    ["p","M72 94 Q98 116 124 94 Q100 104 72 94 Z","#E8792B",0],
+    ["l","M76 86 Q98 80 120 84","#8EE6FF",3],
+    ["c",[126,76,17],G(0,59,0,93,"#38B4E8","#14609A"),1],
+    ["e",[129,83,9,4.5],"#EE8A3A",0],
+    ["c",[119,89,4],"#FFFFFF",0],
+    ["l","M116 66 L120 64 M124 62 L128 61 M132 63 L136 64","#9BE3F8",1.8],
+    ["p","M138 71 L180 80 L138 85 Z","#1D1D1D",1],
+    ["c",[131,72,2.8],"#111111",0],["c",[131.8,71.2,.9],"#FFFFFF",0]]},
+  {id:"crow", name:"Crow", grip:"Open hand", size:1.05, hz:10, amp:.9, ink:"#08090C", shoulder:[106,82],
+   wing:{L:84, W:24, prim:6, sec:8, fingered:true, covert:["#3A3F55","#16171D"], flight:["#262833","#0B0C10"], edge:"#7C8AB8", shaft:"#5C6A8C", mark:"sheen", markCol:"#6A5AA8"},
+   parts:[
+    ["p","M62 90 L22 80 Q16 94 22 106 L62 96 Z","#1C1D24",1],
+    ["l","M30 86 L58 92 M28 96 L58 95 M30 104 L58 98","#3A3F52",1.4],
+    ["e",[98,92,40,18],G(0,74,0,110,"#2C3040","#121318"),1,1],
+    ["c",[136,80,15],G(0,65,0,95,"#2C3040","#121318"),1],
+    ["p","M146 75 L169 82 L146 89 Z","#2B2C33",1],
+    ["c",[140,77,2.8],"#4A4F5E",0],["c",[140.8,76.2,1],"#FFFFFF",0]]},
+  {id:"hawk", name:"Hawk", grip:"Half crimp", size:1.25, hz:7, amp:.8, ink:"#24170D", shoulder:[106,84],
+   wing:{L:94, W:30, prim:6, sec:9, fingered:true, covert:["#8A5E3A","#4E3220"], flight:["#7A5232","#2E1E12"], edge:"#D2AA7C", shaft:"#C49A6C", mark:"barred", markCol:"#2E1E12"},
+   parts:[
+    ["p","M58 92 L20 86 Q12 96 20 106 L58 100 Z",G(20,0,58,0,"#9C3F22","#C9603A"),1],
+    ["l","M27 88 Q21 96 27 104","#2A170C",2.6],
+    ["e",[96,94,42,17],"#6E4A2E",1,1],
+    ["p","M64 98 Q100 118 134 98 Q100 109 64 98 Z","#F1E6D0",0],
+    ["l","M86 103 L88 107 M96 105 L98 109 M106 105 L108 109 M116 103 L118 107","#7A5232",2],
+    ["c",[136,84,14],"#5E3E26",1],
+    ["p","M134 90 Q143 98 150 90 Z","#F1E6D0",0],
+    ["p","M145 79 Q161 79 158 93 L152 88 L145 90 Z","#3A3A3A",1],
+    ["p","M143 78 L148 78 L148 84 L143 84 Z","#E2B53A",0],
+    ["c",[140,81,3.8],"#E2B53A",0],["c",[140,81,2.3],"#2B1A0E",0],
+    ["l","M133 78 L146 78","#3A2616",2.2]]},
+  {id:"eagle", name:"Eagle", grip:"Half crimp", size:1.5, hz:5.2, amp:.75, ink:"#140E09", shoulder:[106,88],
+   wing:{L:108, W:34, prim:7, sec:10, fingered:true, covert:["#5A4330","#22180F"], flight:["#3B2A1E","#100B07"], edge:"#9C7E62", shaft:"#6E5440", mark:"pale", markCol:"#7A604A"},
+   parts:[
+    ["p","M54 94 L16 88 L12 100 L16 110 L54 102 Z","#F5F2EA",1],
+    ["l","M22 94 L50 97 M20 100 L50 99 M22 106 L50 101","#CFC6B2",1.3],
+    ["e",[94,96,44,17],G(0,79,0,113,"#4B3626","#2A1D14"),1,1],
+    ["l","M100 110 L104 121 M109 110 L113 121","#F0C12E",3.5],
+    ["p","M120 88 Q128 102 146 99 L152 90 Z","#F5F2EA",1],
+    ["c",[138,86,15],"#F5F2EA",1],
+    ["p","M148 80 Q171 80 166 97 L158 92 L148 94 Z","#F0C12E",1],
+    ["l","M134 77 L149 80","#6E6555",2.6],
+    ["c",[142,83,3.2],"#F0C12E",0],["c",[142,83,2],"#2B1A0E",0]]}
+];
+const REPS = 3, HANG = 7, REST = 3, SETREST = 20;
+const LEVELS = {
+  beginner:{name:"Beginner", kg:[8,11,14,17,20], note:"New to load-cell training. Light pulls that just get blood moving."},
+  intermediate:{name:"Intermediate", kg:[12,17,22,27,32], note:"Climbing around V3–V5. Builds to a firm but easy pull."},
+  advanced:{name:"Advanced", kg:[16,23,30,37,44], note:"Climbing around V6–V8."},
+  elite:{name:"Elite", kg:[20,29,38,47,56], note:"Climbing around V9–V11."},
+  pro:{name:"Pro", kg:[25,36,47,58,70], note:"Professional-level fingers. The eagle set is a hard pull."},
+  custom:{name:"Custom", kg:[12,17,22,27,32], note:"Type your own target for each bird."}
+};
+let level = "intermediate", targets = LEVELS.intermediate.kg.slice();
+/* ---------- Summit embedding ----------
+   When opened inside Summit, the parent page sends:
+   {type:"config", targets:[kg x5], pcts:[% x5], unit:"lbs"|"kg", maxKg}
+   {type:"force", kg}            live Tindeq readings (replaces the simulated gauge)
+   {type:"source", live:bool}    whether a real Tindeq is connected
+   and the game posts back {type:"result", ...} when a warm-up finishes. */
+const EMBED = window.parent !== window;
+let UNIT = "kg", PCTS = null, MAXKG = null, liveForce = false;
+const KG2LB = 2.20462;
+const du = kg => UNIT === "lbs" ? kg*KG2LB : kg;
+const fmtU = (kg, d = 0) => `${du(kg).toFixed(d)} ${UNIT}`;
+if(EMBED) document.body.classList.add("embedded");
+addEventListener("message", e => {
+  const m = e.data || {};
+  if(m.type === "config" && Array.isArray(m.targets) && m.targets.length === 5){
+    LEVELS.summit = {name:"Your max", kg:m.targets.slice(), note:m.note || "Targets are a share of your max pull."};
+    level = "summit"; targets = m.targets.slice(); UNIT = m.unit === "lbs" ? "lbs" : "kg"; PCTS = m.pcts || null; MAXKG = m.maxKg || null;
+    if(!S){ renderRoutine(); $("g-unit").textContent = UNIT.toUpperCase(); }
+  }
+  if(m.type === "source"){ liveForce = !!m.live; $("srcchip").textContent = liveForce ? "Tindeq" : "Simulated"; }
+  if(m.type === "force" && liveForce){ force = Math.max(0, +m.kg || 0); }
+});
+const SCALE = () => Math.max(...targets)*1.35;
+const BANDKG = i => Math.max(1.5, targets[i]*0.1);
+const $ = id => document.getElementById(id);
+
+/* ---------- bird drawing (field-guide style, layered feather wings) ---------- */
+function paint(c, f){ if(typeof f === "string") return f; const g = c.createLinearGradient(...f.lg); f.st.forEach(s => g.addColorStop(s[0], s[1])); return g; }
+function drawPart(c, p, ink, halo){
+  const [t, g, fill, stroke, glow] = p;
+  if(t === "l"){ if(!p._p) p._p = new Path2D(g); c.strokeStyle = fill; c.lineWidth = stroke; c.stroke(p._p); return; }
+  if(!p._p){ p._p = new Path2D(); if(t === "p") p._p.addPath(new Path2D(g)); else if(t === "e") p._p.ellipse(g[0],g[1],g[2],g[3],0,0,Math.PI*2); else p._p.arc(g[0],g[1],g[2],0,Math.PI*2); }
+  if(glow && halo){ c.save(); c.shadowColor = halo; c.shadowBlur = 10; c.fillStyle = paint(c, fill); c.fill(p._p); c.restore(); }
+  c.fillStyle = paint(c, fill); c.fill(p._p);
+  if(stroke){ c.strokeStyle = ink; c.lineWidth = 1.4; c.stroke(p._p); }
+}
+function feather(c, bx, by, a, len, wd, w, ink, finger, barred){
+  const ux = Math.cos(a), uy = Math.sin(a), vx = -uy, vy = ux, h = wd/2, th = finger ? h*0.42 : h*0.85;
+  const tx = bx+ux*len, ty = by+uy*len, kx = bx+ux*len*0.84, ky = by+uy*len*0.84;
+  c.beginPath();
+  c.moveTo(bx+vx*h*0.5, by+vy*h*0.5);
+  c.quadraticCurveTo(bx+ux*len*0.45+vx*h, by+uy*len*0.45+vy*h, kx+vx*th, ky+vy*th);
+  c.quadraticCurveTo(tx+ux*th*0.6, ty+uy*th*0.6, kx-vx*th, ky-vy*th);
+  c.quadraticCurveTo(bx+ux*len*0.45-vx*h, by+uy*len*0.45-vy*h, bx-vx*h*0.5, by-vy*h*0.5);
+  c.closePath();
+  const g = c.createLinearGradient(bx, by, tx, ty); g.addColorStop(0, w.flight[0]); g.addColorStop(1, w.flight[1]);
+  c.fillStyle = g; c.fill(); c.strokeStyle = ink; c.lineWidth = 1; c.stroke();
+  c.strokeStyle = w.shaft; c.globalAlpha = 0.55; c.lineWidth = 0.9;
+  c.beginPath(); c.moveTo(bx, by); c.lineTo(bx+ux*len*0.82, by+uy*len*0.82); c.stroke(); c.globalAlpha = 1;
+  if(barred){ c.strokeStyle = w.markCol; c.lineWidth = 2;
+    [0.42, 0.62, 0.8].forEach(k => { const mx = bx+ux*len*k, my = by+uy*len*k, hh = (k > .75 ? th : h)*0.8;
+      c.beginPath(); c.moveTo(mx+vx*hh, my+vy*hh); c.lineTo(mx-vx*hh, my-vy*hh); c.stroke(); }); }
+}
+function drawWing(c, sp, sy, far){
+  const w = sp.wing, L = w.L, Wd = w.W, ink = sp.ink, D = Math.PI/180;
+  const lerp = (p, q, t) => [p[0]+(q[0]-p[0])*t, p[1]+(q[1]-p[1])*t];
+  c.save();
+  c.translate(sp.shoulder[0] + (far ? -16 : 0), sp.shoulder[1] + (far ? -4 : 0));
+  c.scale(far ? 0.92 : 1, sy);
+  if(far) c.filter = "brightness(0.55)";
+  const wrist = [-0.11*L, -0.42*L], hand = [-0.15*L, -0.66*L], root = [0, -0.04*L];
+  for(let j = w.sec-1; j >= 0; j--){ const t = j/(w.sec-1), b = lerp(wrist, root, t);
+    feather(c, b[0], b[1], (-150 - 26*t)*D, L*(0.37 - 0.05*t), Wd*0.46, w, ink, false, false); }
+  for(let i = 0; i < w.prim; i++){ const t = i/(w.prim-1), b = lerp(hand, wrist, t*0.88);
+    feather(c, b[0], b[1], (-90 - 74*t)*D, L*(0.56 - 0.2*t), Wd*(0.3 + 0.1*t), w, ink, w.fingered && t < 0.7, w.mark === "barred"); }
+  // coverts
+  const cp = new Path2D();
+  cp.moveTo(5, 5); cp.quadraticCurveTo(0.07*L, -0.24*L, wrist[0], wrist[1]);
+  cp.quadraticCurveTo(hand[0]+0.03*L, hand[1]+0.08*L, hand[0], hand[1]);
+  cp.quadraticCurveTo(-0.31*L, -0.5*L, -0.34*L, -0.3*L);
+  cp.quadraticCurveTo(-0.3*L, -0.08*L, -0.17*L, 6); cp.closePath();
+  const cg = c.createLinearGradient(0, 0, -0.22*L, -0.62*L); cg.addColorStop(0, w.covert[0]); cg.addColorStop(1, w.covert[1]);
+  c.fillStyle = cg; c.fill(cp); c.strokeStyle = ink; c.lineWidth = 1.2; c.stroke(cp);
+  if(w.mark === "sheen"){ const sg = c.createLinearGradient(-0.3*L, -0.1*L, 0, -0.5*L); sg.addColorStop(0, "rgba(0,0,0,0)"); sg.addColorStop(0.6, w.markCol); sg.addColorStop(1, "rgba(0,0,0,0)"); c.globalAlpha = 0.45; c.fillStyle = sg; c.fill(cp); c.globalAlpha = 1; }
+  // covert feather scallops
+  c.strokeStyle = w.edge; c.globalAlpha = 0.55; c.lineWidth = 1;
+  for(let r = 0; r < 2; r++) for(let k = 0; k < 5; k++){ const t = k/4, px = -0.3*L + 0.24*L*t + r*0.06*L, py = -0.3*L + 0.3*L*t - r*0.05*L;
+    c.beginPath(); c.arc(px, py, 0.035*L, 0.2*Math.PI, 1.1*Math.PI); c.stroke(); }
+  c.globalAlpha = 1;
+  if(w.mark === "bars"){ c.strokeStyle = w.markCol; c.lineWidth = 2.6;
+    [[-0.26, -0.06, -0.06, -0.36], [-0.32, -0.2, -0.12, -0.5]].forEach(q => { c.beginPath(); c.moveTo(q[0]*L, q[1]*L); c.quadraticCurveTo((q[0]+q[2])/2*L - 0.04*L, (q[1]+q[3])/2*L, q[2]*L, q[3]*L); c.stroke(); }); }
+  if(w.mark === "spots"){ c.fillStyle = w.markCol; [[-.2,-.12],[-.14,-.24],[-.24,-.3],[-.1,-.4],[-.18,-.44],[-.26,-.18]].forEach(q => { c.beginPath(); c.arc(q[0]*L, q[1]*L, 1.6, 0, 7); c.fill(); }); }
+  if(w.mark === "pale"){ c.strokeStyle = w.markCol; c.lineWidth = 1.4; c.globalAlpha = .8;
+    for(let k = 0; k < 6; k++){ const t = k/5; c.beginPath(); c.moveTo(-0.32*L + 0.2*L*t, -0.28*L + 0.26*L*t); c.lineTo(-0.38*L + 0.2*L*t, -0.24*L + 0.26*L*t); c.stroke(); } c.globalAlpha = 1; }
+  // leading-edge highlight
+  c.strokeStyle = w.edge; c.lineWidth = 2.2; c.globalAlpha = .85;
+  c.beginPath(); c.moveTo(4, 2); c.quadraticCurveTo(0.06*L, -0.24*L, wrist[0], wrist[1]); c.quadraticCurveTo(hand[0]+0.03*L, hand[1]+0.08*L, hand[0], hand[1]); c.stroke();
+  c.globalAlpha = 1;
+  c.restore();
+}
+// sy: wing height from 1 (fully raised) through 0 (edge-on) to negative (below the body)
+function drawBird(c, sp, x, y, s, sy, tilt, halo){
+  c.save(); c.translate(x, y); c.rotate(tilt); c.scale(s, s); c.translate(-100, -90);
+  c.lineJoin = "round"; c.lineCap = "round";
+  drawWing(c, sp, sy, true);
+  sp.parts.forEach(p => drawPart(c, p, sp.ink, halo));
+  drawWing(c, sp, sy, false);
+  c.restore();
+}
+const flapSY = (sp, phase) => 0.14 + 0.86*sp.amp*Math.cos(phase + 0.45*Math.sin(phase));
+
+/* ---------- routine list ---------- */
+let icons = [];
+function drawIcons(t){
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  icons.forEach(({c, sp}) => { c.setTransform(2,0,0,2,0,0); c.clearRect(0,0,104,72);
+    drawBird(c, sp, 50, 50, [0.36,0.38,0.4,0.41,0.42][BIRDS.indexOf(sp)], reduce ? 0.6 : flapSY(sp, t*sp.hz*0.45), 0, null); });
+}
+function renderRoutine(){
+  $("routine").innerHTML = BIRDS.map((b,i) => `<div class="set" id="set${i}">
+      <canvas width="208" height="144" data-i="${i}" aria-label="${b.name}" role="img"></canvas>
+      <div><div class="nm">${b.name}</div><div class="gr">Set ${i+1} · ${b.grip}</div></div>
+      <div class="tg">${level === "custom" ? `<input type="number" id="kg${i}" min="1" max="200" step="1" value="${targets[i]}" aria-label="${b.name} target in kg">kg` : `<b>${du(targets[i]).toFixed(0)}</b>${UNIT}${PCTS ? `<br>${PCTS[i]}% of max` : ""}`}</div>
+      <div class="res" id="res${i}" hidden></div>
+    </div>`).join("");
+  $("levelnote").textContent = LEVELS[level].name + ": " + LEVELS[level].note;
+  bindCustom();
+  icons = [...document.querySelectorAll(".set canvas")].map(cv => ({c: cv.getContext("2d"), sp: BIRDS[+cv.dataset.i]}));
+}
+function bindCustom(){ if(level !== "custom") return; BIRDS.forEach((_,i) => { $("kg"+i).addEventListener("change", e => { const v = parseFloat(e.target.value); if(v >= 1 && v <= 200){ targets[i] = v; LEVELS.custom.kg[i] = v; } else e.target.value = targets[i]; }); }); }
+$("level").addEventListener("change", e => { level = e.target.value; targets = LEVELS[level].kg.slice(); renderRoutine(); });
+
+/* ---------- theme colors for canvas ---------- */
+const col = {};
+function readColors(){ const cs = getComputedStyle(document.documentElement); ["sky1","sky2","mtn1","mtn2","mtn3","ground","band","warn","surface","fg","birdline","hang"].forEach(k => col[k] = cs.getPropertyValue("--"+k).trim()); }
+readColors();
+const reTheme = () => { readColors(); renderRoutine(); restoreResults(); };
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", reTheme);
+new MutationObserver(reTheme).observe(document.documentElement, {attributes:true, attributeFilter:["data-theme"]});
+
+/* ---------- simulated load cell ---------- */
+let force = 0;            // kg
+let padTarget = null;     // when dragging the gauge
+let spaceHeld = false;
+const gauge = $("gauge");
+function padFromEvent(e){ const r = gauge.getBoundingClientRect(); return Math.max(0, Math.min(1, 1 - (e.clientY - r.top)/r.height)) * SCALE(); }
+gauge.addEventListener("pointerdown", e => { e.preventDefault(); gauge.setPointerCapture?.(e.pointerId); padTarget = padFromEvent(e); gauge.classList.add("on"); ensureAudio(); });
+gauge.addEventListener("pointermove", e => { if(padTarget !== null) padTarget = padFromEvent(e); });
+["pointerup","pointercancel","lostpointercapture"].forEach(ev => gauge.addEventListener(ev, () => { padTarget = null; gauge.classList.remove("on"); }));
+gauge.addEventListener("contextmenu", e => e.preventDefault());
+addEventListener("keydown", e => { if(e.code === "Space" && !(e.target instanceof HTMLInputElement)){ e.preventDefault(); spaceHeld = true; ensureAudio(); } });
+addEventListener("keyup", e => { if(e.code === "Space"){ e.preventDefault(); spaceHeld = false; } });
+addEventListener("blur", () => { spaceHeld = false; padTarget = null; });
+function stepForce(dt){
+  if(liveForce) return; // real readings arrive by message
+  if(padTarget !== null) force += (padTarget - force) * Math.min(1, dt*14);
+  else if(spaceHeld) force = Math.min(SCALE(), force + 0.32*SCALE()*dt);
+  else force = Math.max(0, force - 0.9*SCALE()*dt);
+}
+
+/* ---------- session ---------- */
+let S = null, doneUntil = 0, doneMsg = "";
+function buildPhases(){
+  const ph = [{type:"prep", dur:5, set:0}];
+  BIRDS.forEach((b, s) => {
+    ph.push({type:"intro", dur:3.5, set:s});
+    for(let r=0;r<REPS;r++){ ph.push({type:"hang", dur:HANG, set:s, rep:r}); if(r<REPS-1) ph.push({type:"rest", dur:REST, set:s, rep:r}); }
+    if(s < BIRDS.length-1) ph.push({type:"setrest", dur:SETREST, set:s});
+  });
+  return ph;
+}
+function start(){
+  ensureAudio(); requestWake();
+  S = {phases:buildPhases(), idx:0, t:0, targets:targets.slice(), reps:[], cur:null};
+  BIRDS.forEach((_,i) => { $("res"+i).hidden = true; $("set"+i).classList.remove("now","done"); });
+  $("start").textContent = "Stop"; $("level").disabled = true; document.querySelectorAll(".set input").forEach(x => x.disabled = true);
+  flyer.enter(0, true);
+  onPhase();
+}
+function stop(msg){
+  S = null; $("start").textContent = "Start warm-up"; $("level").disabled = false; document.querySelectorAll(".set input").forEach(x => x.disabled = false); $("skip").hidden = true; releaseWake();
+  doneMsg = msg || ""; doneUntil = msg ? performance.now() + 8000 : 0;
+  BIRDS.forEach((_,i) => $("set"+i).classList.remove("now"));
+}
+$("start").addEventListener("click", () => S ? stop() : start());
+$("skip").addEventListener("click", () => { if(S){ S.t = S.phases[S.idx].dur; } });
+$("ov-skip").addEventListener("click", () => { if(S){ S.t = S.phases[S.idx].dur; } });
+$("ov-stop").addEventListener("click", () => { if(S) stop(); });
+function onPhase(){
+  const ph = S.phases[S.idx];
+  BIRDS.forEach((_,i) => $("set"+i).classList.toggle("now", i === ph.set && ph.type !== "setrest"));
+  $("skip").hidden = !(ph.type === "setrest" || ph.type === "prep");
+  if(ph.type === "intro") flyer.enter(ph.set, false);
+  if(ph.type === "hang"){ S.cur = {set:ph.set, rep:ph.rep, time:0, inBand:0, sum:0, peak:0}; beep(880,.18); }
+  else if(ph.type === "rest" || ph.type === "setrest") beep(440,.18);
+}
+function advance(dt){
+  if(!S) return;
+  const ph = S.phases[S.idx];
+  if(ph.type === "hang" && S.cur){
+    const tgt = S.targets[ph.set];
+    S.cur.time += dt; S.cur.sum += force*dt; S.cur.peak = Math.max(S.cur.peak, force);
+    if(Math.abs(force - tgt) <= BANDKG(ph.set)) S.cur.inBand += dt;
+  }
+  const before = Math.ceil(ph.dur - S.t); S.t += dt; const after = Math.ceil(ph.dur - S.t);
+  if(ph.type !== "hang" && ph.type !== "intro" && after !== before && after <= 3 && after > 0) beep(660,.07);
+  if(S.t >= ph.dur){
+    if(ph.type === "hang"){ S.reps.push(S.cur); S.cur = null; if(ph.rep === REPS-1) showSetResult(ph.set); }
+    S.idx++; S.t = 0;
+    if(S.idx >= S.phases.length){ finish(); return; }
+    onPhase();
+  }
+}
+function setStats(reps, set){
+  const rs = reps.filter(r => r.set === set);
+  const time = rs.reduce((a,r)=>a+r.time,0) || 1;
+  return {avg: rs.reduce((a,r)=>a+r.sum,0)/time, peak: Math.max(0,...rs.map(r=>r.peak)), band: rs.reduce((a,r)=>a+r.inBand,0)/time};
+}
+function showSetResult(i){
+  const st = setStats(S.reps, i);
+  writeResult(i, st);
+  $("set"+i).classList.add("done");
+}
+function writeResult(i, st){
+  const el = $("res"+i);
+  el.innerHTML = `<span>avg <b>${fmtU(st.avg,1)}</b></span><span>peak <b>${fmtU(st.peak,1)}</b></span><span>in band <b style="color:var(--${st.band>=.6?'band':st.band>=.35?'hang':'warn'})">${Math.round(st.band*100)}%</b></span>`;
+  el.hidden = false;
+}
+let lastResults = null;
+function restoreResults(){ if(lastResults) lastResults.forEach((st,i) => writeResult(i, st)); }
+function finish(){
+  const sets = BIRDS.map((b,i) => setStats(S.reps, i));
+  const band = sets.reduce((a,s)=>a+s.band,0)/sets.length;
+  lastResults = sets;
+  logs.push({date:new Date().toISOString(), level, targets:S.targets, band, sets:sets.map((s,i)=>({bird:BIRDS[i].id, avg:+s.avg.toFixed(1), peak:+s.peak.toFixed(1), band:+s.band.toFixed(3)}))});
+  save(); renderHistory();
+  if(EMBED) parent.postMessage({type:"result", game:"five-birds", date:new Date().toISOString(), live:liveForce, maxKg:MAXKG, pcts:PCTS, targets:S.targets, band:+band.toFixed(3),
+    sets:sets.map((s,i)=>({bird:BIRDS[i].id, target:S.targets[i], avg:+s.avg.toFixed(1), peak:+s.peak.toFixed(1), band:+s.band.toFixed(3)}))}, "*");
+  stop(`Warm-up done · ${Math.round(band*100)}% in band`);
+  beep(990,.25);
+}
+
+/* ---------- audio + wake ---------- */
+let ac = null, wake = null;
+function ensureAudio(){ try{ ac = ac || new (window.AudioContext||window.webkitAudioContext)(); if(ac.state === "suspended") ac.resume(); }catch(e){} }
+function beep(f,d){ if(!ac) return; try{ const o=ac.createOscillator(), g=ac.createGain(); o.frequency.value=f; g.gain.setValueAtTime(.18,ac.currentTime); g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d); o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime+d); }catch(e){} }
+async function requestWake(){ try{ wake = await navigator.wakeLock?.request("screen"); }catch(e){} }
+function releaseWake(){ try{ wake?.release(); }catch(e){} wake = null; }
+
+/* ---------- flight scene ---------- */
+const cv = $("sky"), cx = cv.getContext("2d");
+let W = 0, H = 0;
+function resize(){ const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio||1, 2); W = r.width; H = r.height; cv.width = Math.round(W*d); cv.height = Math.round(H*d); cx.setTransform(d,0,0,d,0,0); }
+new ResizeObserver(resize).observe(cv); resize();
+const top_ = () => H*0.12, groundY = () => H*0.84;
+const yForForce = f => groundY() - Math.min(1, f/SCALE())*(groundY() - top_());
+
+const flyer = {
+  sp: BIRDS[0], x:-80, y:0, flap:0, gliding:true, leaving:[],
+  enter(i, instant){
+    if(!instant && this.sp !== BIRDS[i]) this.leaving.push({sp:this.sp, x:this.x, y:this.y, flap:this.flap});
+    this.sp = BIRDS[i]; this.x = -90; this.y = H*0.42; this.gliding = true;
+  },
+  step(dt, f, active){
+    const home = W*0.3;
+    if(this.x < home) this.x += Math.max(50, (home - this.x)*2.0)*dt; else this.gliding = false;
+    let ty;
+    if(this.gliding) ty = H*0.42 + (home - this.x)*0.04;
+    else ty = yForForce(f);
+    const on = f > SCALE()*0.04;
+    const rate = on || this.gliding ? 7 : 2.4;
+    this.y += (ty - this.y)*Math.min(1, dt*rate);
+    if(!this.gliding && on) this.flap += dt*this.sp.hz*(0.55 + f/SCALE()*0.8);
+    this.leaving.forEach(b => { b.x += W*0.9*dt; b.y -= H*0.15*dt; b.flap += dt*b.sp.hz; });
+    this.leaving = this.leaving.filter(b => b.x < W + 120);
+  },
+  wingSY(f){
+    if(this.gliding) return 0.28;
+    if(f <= SCALE()*0.04) return 0.95;
+    return flapSY(this.sp, this.flap);
+  }
+};
+let scroll = 0;
+const clouds = Array.from({length:6}, () => ({x:Math.random(), y:.06+Math.random()*.3, s:.6+Math.random()*.8}));
+function ridge(off, base, amp, freq, color, seed){
+  cx.fillStyle = color; cx.beginPath(); cx.moveTo(0,H);
+  for(let x=0;x<=W+10;x+=10){ const t=(x+off)/W*freq; cx.lineTo(x, H*base - H*amp*(0.55*Math.sin(t*2.1+seed)+0.3*Math.sin(t*4.7+seed*2)+0.15*Math.sin(t*9.3+seed*3)+0.5)); }
+  cx.lineTo(W,H); cx.closePath(); cx.fill();
+}
+function drawScene(dt, ph){
+  const g = cx.createLinearGradient(0,0,0,H); g.addColorStop(0,col.sky1); g.addColorStop(1,col.sky2);
+  cx.fillStyle = g; cx.fillRect(0,0,W,H);
+  scroll += (flyer.y < groundY()-4 ? H*0.3 : H*0.05)*dt;
+  cx.save(); cx.fillStyle = "#FFFFFF"; cx.shadowColor = "rgba(120,150,190,.28)"; cx.shadowBlur = 10; cx.shadowOffsetY = 2;
+  clouds.forEach(c => { const x = ((c.x*W*1.4 - scroll*0.15*c.s) % (W*1.4) + W*1.4) % (W*1.4) - W*0.2, y = c.y*H, r = 15*c.s*H/300;
+    cx.beginPath(); cx.arc(x,y,r,0,7); cx.arc(x+r*1.1,y-r*.4,r*1.2,0,7); cx.arc(x+r*2.2,y,r*.9,0,7); cx.fill(); });
+  cx.restore();
+  ridge(scroll*0.2, 0.64, 0.28, 2.2, col.mtn1, 1);
+  ridge(scroll*0.45, 0.76, 0.2, 3, col.mtn2, 4);
+  ridge(scroll*0.8, 0.87, 0.1, 4.5, col.mtn3, 7);
+  // rolling ground: gentle bumps that scroll with the foreground
+  const gy = x => { const t = (x + scroll*1.1)/W; return H*0.885 - H*0.012*(Math.sin(t*9.1) + 0.6*Math.sin(t*23.7 + 1.3) + 0.35*Math.sin(t*51 + 2.1)); };
+  cx.fillStyle = col.ground; cx.beginPath(); cx.moveTo(0, H);
+  for(let x = 0; x <= W + 6; x += 6) cx.lineTo(x, gy(x));
+  cx.lineTo(W, H); cx.closePath(); cx.fill();
+  cx.strokeStyle = "rgba(255,255,255,.16)"; cx.lineWidth = 2; cx.beginPath();
+  for(let x = 0; x <= W + 6; x += 6) x ? cx.lineTo(x, gy(x) + 1) : cx.moveTo(x, gy(x) + 1);
+  cx.stroke();
+  cx.strokeStyle = "rgba(0,0,0,.14)"; cx.lineWidth = 1.5;
+  for(let k = 0; k < 14; k++){ const x = ((k*97.3 - scroll*1.1) % (W + 40) + W + 40) % (W + 40) - 20, y = gy(x) + H*0.03 + (k % 3)*H*0.022;
+    cx.beginPath(); cx.moveTo(x - 6, y); cx.quadraticCurveTo(x, y - 3, x + 6, y); cx.stroke(); }
+
+  // target band
+  if(ph && (ph.type === "hang" || ph.type === "rest" || ph.type === "intro")){
+    const tgt = (S ? S.targets : targets)[ph.set], bd = BANDKG(ph.set), y1 = yForForce(tgt + bd), y2 = yForForce(tgt - bd);
+    const inB = ph.type === "hang" && Math.abs(force - tgt) <= bd;
+    cx.fillStyle = col.band; cx.globalAlpha = ph.type === "hang" ? (inB ? .32 : .18) : .1;
+    cx.fillRect(0, y1, W, y2 - y1); cx.globalAlpha = ph.type === "hang" ? .9 : .4;
+    cx.strokeStyle = col.band; cx.lineWidth = 2; cx.setLineDash([8,6]); cx.lineDashOffset = scroll*0.6;
+    cx.beginPath(); cx.moveTo(0,y1); cx.lineTo(W,y1); cx.moveTo(0,y2); cx.lineTo(W,y2); cx.stroke();
+    cx.setLineDash([]); cx.globalAlpha = 1;
+    cx.fillStyle = "#15212A"; cx.font = "600 11px 'JetBrains Mono', monospace"; cx.textAlign = "right";
+    cx.fillText(fmtU(tgt), W-10, y1 - 6);
+    if(inB){ cx.fillStyle = col.band; for(let i=0;i<3;i++){ const px = flyer.x - 30 - ((scroll*1.5 + i*25) % 70), py = flyer.y + Math.sin(scroll*0.05+i)*6; cx.globalAlpha = .6 - i*0.15; cx.beginPath(); cx.arc(px, py, 2.5, 0, 7); cx.fill(); } cx.globalAlpha = 1; }
+  }
+  const base = Math.max(0.6, H/320);
+  flyer.leaving.forEach(b => drawBird(cx, b.sp, b.x, b.y, base*b.sp.size*0.5, flapSY(b.sp, b.flap), -0.2, col.birdline));
+  const sp = flyer.sp, sc = base*sp.size*0.5;
+  const tilt = flyer.gliding ? 0.05 : Math.max(-0.35, Math.min(0.5, (yForForce(force) - flyer.y)/H*1.6));
+  const bob = !flyer.gliding && force > SCALE()*0.04 ? Math.sin(flyer.flap)*H*0.008 : 0;
+  drawBird(cx, sp, flyer.x, Math.min(flyer.y, groundY()) + bob, sc, flyer.wingSY(force), tilt, col.birdline);
+}
+
+/* ---------- HUD ---------- */
+const NAMES = {prep:"Get ready", intro:"Next bird", hang:"Pull", rest:"Ease off", setrest:"Rest", idle:"Ready", done:"Done"};
+function updateHud(){
+  const ph = S ? S.phases[S.idx] : null;
+  const type = ph ? ph.type : (doneUntil > performance.now() ? "done" : "idle");
+  const left = ph ? Math.max(0, ph.dur - S.t) : 0;
+  $("h-phase").textContent = NAMES[type].toUpperCase();
+  $("h-time").textContent = ph && type !== "intro" ? Math.ceil(left) : "–";
+  $("h-set").textContent = ph ? `${ph.set+1} / 5` : "– / 5";
+  $("h-bird").textContent = ph ? BIRDS[ph.set].name : "5 birds";
+  $("h-rep").textContent = ph && (type === "hang" || type === "rest") ? `${Math.min(ph.rep+1,REPS)} / ${REPS}` : `– / ${REPS}`;
+  const big = $("h-big");
+  if(type === "intro" || type === "prep" || type === "setrest"){
+    const ni = type === "setrest" ? ph.set+1 : ph.set, nx = BIRDS[ni];
+    big.hidden = false; $("h-bigname").textContent = (type === "setrest" ? "Up next: " : "") + nx.name;
+    $("h-bigsub").textContent = `${nx.grip} · ${fmtU(S.targets[ni])}`;
+  } else big.hidden = true;
+  const m = $("h-msg"); let txt = "", c = "var(--fg)";
+  if(type === "idle") txt = "Press Start, then pull";
+  else if(type === "done"){ txt = doneMsg; c = "var(--band)"; }
+  else if(type === "prep") txt = "Hands on the grips";
+  else if(type === "intro") txt = "Gliding in…";
+  else if(type === "setrest"){ txt = "Shake out your hands"; c = "var(--rest)"; }
+  else if(type === "rest"){ txt = "Let go"; c = "var(--rest)"; }
+  else { const tgt = S.targets[ph.set], d = force - tgt;
+    if(Math.abs(d) <= BANDKG(ph.set)){ txt = "Hold it there"; c = "var(--band)"; }
+    else if(d < 0){ txt = force < SCALE()*0.04 ? "Pull to fly" : "Pull harder"; c = "var(--hang)"; }
+    else { txt = "Ease off"; c = "var(--warn)"; } }
+  m.textContent = txt; m.style.color = c;
+
+  // full-screen rest / let-go takeover
+  const ov = $("rest-ov"), showOv = !!ph && (type === "rest" || type === "setrest");
+  ov.hidden = !showOv;
+  document.querySelector(".hud").style.visibility = showOv ? "hidden" : "";
+  if(showOv){
+    const letgo = type === "rest";
+    ov.className = "restov " + (letgo ? "letgo" : "resting");
+    $("ov-label").textContent = letgo ? "Let go" : "Rest";
+    $("ov-num").textContent = Math.ceil(left);
+    $("ov-sub").textContent = letgo ? `Pull ${ph.rep+2} of ${REPS} next` : `Shake out your hands · up next: ${BIRDS[ph.set+1].name}, ${fmtU(S.targets[ph.set+1])}`;
+    $("ov-skip").hidden = letgo;
+  }
+
+  // gauge
+  const pct = Math.min(1, force/SCALE())*100;
+  $("g-fill").style.height = pct + "%"; $("g-kg").textContent = du(force).toFixed(1);
+  gauge.setAttribute("aria-valuenow", Math.round(force)); gauge.setAttribute("aria-valuemax", Math.round(SCALE()));
+  const showBand = ph && (type === "hang" || type === "rest" || type === "intro");
+  const gb = $("g-band"); gb.hidden = !showBand;
+  if(showBand){ const tgt = S.targets[ph.set], bd = BANDKG(ph.set); gb.style.bottom = ((tgt-bd)/SCALE()*100) + "%"; gb.style.height = (2*bd/SCALE()*100) + "%"; }
+}
+
+/* ---------- loop ---------- */
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(0.05, (now-last)/1000); last = now;
+  stepForce(dt); advance(dt);
+  const ph = S ? S.phases[S.idx] : null;
+  flyer.step(dt, force, !!S);
+  if(W > 0) drawScene(dt, ph);
+  updateHud(); drawIcons(now/1000);
+  requestAnimationFrame(frame);
+}
+
+/* ---------- logs ---------- */
+const KEY = "fivebirds.warmups.v1";
+function examples(){
+  const now = Date.now(), day = 864e5, vals = [.48,.55,.53,.61,.66,.64,.72,.77,.81];
+  return vals.map((v,i) => ({date:new Date(now - (vals.length-i)*3*day).toISOString(), level:"intermediate", band:v, example:true, sets:[]}));
+}
+function load(){ try{ const s = JSON.parse(localStorage.getItem(KEY)); if(Array.isArray(s)) return s; }catch(e){} return examples(); }
+function save(){ try{ localStorage.setItem(KEY, JSON.stringify(logs)); }catch(e){} }
+let logs = load();
+const fmt = iso => new Date(iso).toLocaleDateString(undefined,{month:"short",day:"numeric"});
+function renderHistory(){
+  const svg = $("chart"), VW = 760, VH = 240, L = 46, R = 20, T = 16, B = 32, v = n => `var(--${n})`;
+  const y = p => T + (1-p)*(VH-T-B);
+  let h = "";
+  [0,.25,.5,.75,1].forEach(p => { h += `<line x1="${L}" x2="${VW-R}" y1="${y(p)}" y2="${y(p)}" stroke="${v("line")}"/><text x="${L-8}" y="${y(p)+4}" text-anchor="end" font-size="11" font-family="JetBrains Mono, monospace" fill="${v("muted")}">${p*100}%</text>`; });
+  const n = logs.length;
+  if(n){
+    const x = i => n === 1 ? (L+VW-R)/2 : L+14 + i*(VW-R-L-28)/(n-1);
+    const pts = logs.map((s,i) => [x(i), y(s.band)]);
+    const d = pts.map((p,i) => (i?"L":"M")+p[0].toFixed(1)+" "+p[1].toFixed(1)).join(" ");
+    h += `<path d="${d} L${pts[n-1][0]} ${y(0)} L${pts[0][0]} ${y(0)} Z" fill="${v("band")}" fill-opacity=".12"/>`;
+    h += `<path d="${d}" fill="none" stroke="${v("band")}" stroke-width="2.5" stroke-linejoin="round"/>`;
+    const every = Math.ceil(n/8);
+    logs.forEach((s,i) => { const lst = i === n-1;
+      h += `<circle cx="${pts[i][0]}" cy="${pts[i][1]}" r="${lst?5.5:3.5}" fill="${lst?v("band"):v("surface")}" stroke="${v("band")}" stroke-width="2" ${s.example?'stroke-dasharray="2 2"':''}><title>${fmt(s.date)}: ${Math.round(s.band*100)}%${s.example?' (example)':''}</title></circle>`;
+      if(i % every === 0 || lst) h += `<text x="${pts[i][0]}" y="${VH-10}" text-anchor="middle" font-size="11" font-family="Manrope, sans-serif" fill="${v("muted")}">${fmt(s.date)}</text>`; });
+    h += `<text x="${pts[n-1][0]-8}" y="${pts[n-1][1]-12}" text-anchor="end" font-size="13" font-weight="700" font-family="Manrope, sans-serif" fill="${v("fg")}">${Math.round(logs[n-1].band*100)}%</text>`;
+    const first = logs[0].band, latest = logs[n-1].band, best = Math.max(...logs.map(s=>s.band));
+    $("stats").innerHTML = `<div><span class="label">Latest</span><b>${Math.round(latest*100)}%</b></div>
+      <div><span class="label">Best</span><b>${Math.round(best*100)}%</b></div>
+      <div><span class="label">Change since first</span><b style="color:var(--${latest>=first?'band':'warn'})">${latest>=first?'+':''}${Math.round((latest-first)*100)} pts</b></div>
+      <div><span class="label">Warm-ups</span><b>${n}</b></div>`;
+  } else {
+    h += `<text x="${VW/2}" y="${VH/2}" text-anchor="middle" font-size="14" font-family="Manrope, sans-serif" fill="${v("muted")}">No warm-ups yet. Run one above.</text>`;
+    $("stats").innerHTML = "";
+  }
+  svg.innerHTML = h;
+  $("exnote").hidden = !logs.some(s => s.example);
+}
+$("clearex").onclick = () => { logs = logs.filter(s => !s.example); save(); renderHistory(); };
+
+renderRoutine(); renderHistory(); flyer.enter(0, true); requestAnimationFrame(frame);
+if(EMBED) parent.postMessage({type:"ready", game:"five-birds"}, "*");
+</script>
+
+</body>
+</html>

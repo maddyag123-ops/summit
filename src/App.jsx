@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, BarChart, Bar, Cell, ComposedChart, Area } from "recharts";
-import { Activity, Bluetooth, ChevronLeft, ChevronRight, Plus, Trash2, TrendingUp, AlertTriangle, CheckCircle, MinusCircle, Heart, BarChart3, Mountain, Settings, X, ChevronDown, ChevronUp, Check, Download, Upload, Loader, Users, Calendar } from "lucide-react";
+import { Activity, Bluetooth, Gamepad2, ChevronLeft, ChevronRight, Plus, Trash2, TrendingUp, AlertTriangle, CheckCircle, MinusCircle, Heart, BarChart3, Mountain, Settings, X, ChevronDown, ChevronUp, Check, Download, Upload, Loader, Users, Calendar } from "lucide-react";
 import { supabase } from './supabase';
 import { exportAllAthletes } from './exportData';
 import { TindeqCapture } from './tindeq';
+import { GamesView } from './GamesView';
 import { LiveSessionScreen, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions, readActiveLiveSession, clearActiveLiveSession, isIdle, finishSession, summarizeLiveSession, AUTOSAVED_KEY, IDLE_AUTOSAVE_MIN } from './LiveSession';
 
 // ─── Supabase Storage Layer ───
@@ -712,6 +713,7 @@ function InjurySitePicker({ value, onChange, children }) {
 
 // ─── Constants ───
 const SPORT_GRADES = ["5.6", "5.7", "5.8", "5.9", "5.10a", "5.10b", "5.10c", "5.10d", "5.11a", "5.11b", "5.11c", "5.11d", "5.12a", "5.12b", "5.12c", "5.12d", "5.13a", "5.13b", "5.13c", "5.13d", "5.14a", "5.14b", "5.14c", "5.14d", "5.15a", "5.15b", "5.15c"];
+const SHOW_PLAN_TAB = false;
 const BOULDER_GRADES = ["V0", "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11", "V12", "V13", "V14", "V15", "V16"];
 const STYLES = ["Crimpy", "Slopey", "Pinchy", "Overhang", "Vertical", "Slab", "Endurance", "Power", "Compression", "Dyno", "Campus", "One Foot"];
 const SEND_TYPES = ["Redpoint", "Flash", "Onsight", "Attempt", "Hang", "Project", "Repeat"];
@@ -2060,9 +2062,11 @@ export default function ClimbingTracker() {
   const navTabs = [
     { id: "today", label: "Today", icon: Activity },
     { id: "climbs", label: "Climbs", icon: Mountain },
+    { id: "games", label: "Games", icon: Gamepad2 },
     { id: "assess", label: "Assess", icon: TrendingUp },
     { id: "dashboard", label: "Dash", icon: BarChart3 },
-    { id: "plan", label: "Plan", icon: Calendar },
+    // Plan (block system) is hidden until it's built. Set SHOW_PLAN_TAB to true to bring it back.
+    ...(SHOW_PLAN_TAB ? [{ id: "plan", label: "Plan", icon: Calendar }] : []),
   ];
 
   // Loading screen
@@ -2319,6 +2323,7 @@ export default function ClimbingTracker() {
           )}
           <DashboardView {...{ dailyData: displayDailyData, ewmaData: displayEwmaData, fingerEWMAData: displayFingerEWMAData, weekOnOffSplit: displayWeekOnOffSplit, datesSorted: displayDatesSorted, assessData: displayAssessData, climbData: displayClimbData }} />
         </>}
+        {tab === "games" && <GamesView {...{ profile, setProfile, settings, dailyData, setDailyData, assessData }} />}
         {tab === "plan" && (
           <div className="flex items-center justify-center h-40 text-slate-600 text-sm">Block system coming soon</div>
         )}
