@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ridge Runner</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800&family=Manrope:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Ridge Runner: an RFD game. A goat runs along a ridge; pull FAST on the load cell
+   to jump. Jump height comes from rate of force development (force gained in the
+   first 200 ms), so a quick snap clears tall rocks and a slow squeeze only hops. */
+:root{
+  --bg:#0F161B; --surface:#172129; --line:#26333D; --fg:#E4ECEF; --muted:#8FA0AA;
+  --accent:#35B3BD; --accent-ink:#06191C; --good:#5CC48A; --warn:#EF6A50; --gold:#F2C14E;
+  --f-display:"Big Shoulders Display","Arial Narrow",Impact,sans-serif;
+  --f-body:"Manrope",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --f-mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--f-body);font-size:15px;line-height:1.5;padding:4px 2px 24px}
+.wrap{max-width:900px;margin:0 auto;display:grid;gap:12px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:12px;display:grid;gap:10px}
+.stage{position:relative;width:100%;aspect-ratio:16/11;border-radius:12px;overflow:hidden;background:#EAF6FD;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{display:block;width:100%;height:100%}
+.hud{position:absolute;inset:0;pointer-events:none;font-family:var(--f-mono);color:#15212A}
+.hud .tl,.hud .tr{position:absolute;top:10px;background:rgba(255,255,255,.82);padding:5px 10px;border-radius:10px;font-size:13px}
+.hud .tl{left:10px}.hud .tr{right:10px;text-align:right}
+.hud b{font-family:var(--f-display);font-size:22px;font-weight:800;font-variant-numeric:tabular-nums}
+.hud .cue{position:absolute;left:50%;top:22%;transform:translateX(-50%);font-family:var(--f-display);font-weight:800;font-size:clamp(26px,6vw,48px);letter-spacing:.05em;text-transform:uppercase;white-space:nowrap;text-shadow:0 2px 0 #fff}
+.hud .pop{position:absolute;font-family:var(--f-display);font-weight:800;font-size:clamp(18px,3.6vw,28px);text-shadow:0 2px 0 #fff;transition:transform .6s ease-out,opacity .6s ease-out}
+.overlay{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:16px;background:rgba(15,22,27,.55);color:#fff}
+.overlay h2{font-family:var(--f-display);font-weight:800;font-size:clamp(30px,7vw,54px);text-transform:uppercase;margin:0;line-height:1}
+.overlay p{margin:6px auto 0;max-width:42ch;color:#DDE7EB;font-size:14px}
+.btns{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:14px}
+.btn{border:1px solid var(--line);background:var(--surface);color:var(--fg);font:700 14px var(--f-body);padding:11px 18px;border-radius:12px;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.sel{outline:2px solid var(--accent)}
+.row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.label{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:700}
+.chip{font:600 12px var(--f-body);color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:5px 10px}
+.chip b{color:var(--fg)}
+.meter{height:10px;border-radius:999px;background:var(--line);overflow:hidden;position:relative}
+.meter i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);width:0}
+.meter u{position:absolute;top:-3px;bottom:-3px;width:3px;background:var(--gold)}
+.small{font-size:12px;color:var(--muted);margin:0}
+.results{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.results div{background:var(--bg);border-radius:12px;padding:8px;text-align:center}
+.results b{display:block;font-family:var(--f-display);font-size:26px;line-height:1}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="card">
+    <div class="stage" id="stage">
+      <canvas id="cv"></canvas>
+      <div class="hud">
+        <div class="tl"><span id="hearts">♥♥♥</span> &nbsp;<b id="score">0</b></div>
+        <div class="tr">Jump <b id="jumpn">0</b>/<span id="jumpt">8</span><br><span id="lastr">–</span></div>
+        <div class="cue" id="cue"></div>
+      </div>
+      <div class="overlay" id="ov">
+        <div>
+          <h2 id="ov-h">Ridge Runner</h2>
+          <p id="ov-p">Pull <b>fast</b> to jump. The quicker you build force, the higher your goat jumps. Let go fully between jumps.</p>
+          <div class="btns" id="handbtns">
+            <button class="btn" data-hand="L">Left hand</button>
+            <button class="btn sel" data-hand="B">Both</button>
+            <button class="btn" data-hand="R">Right hand</button>
+          </div>
+          <div class="btns"><button class="btn primary" id="go">Start</button></div>
+          <p class="small" id="ov-s" style="color:#B9C7CD"></p>
+        </div>
+      </div>
+    </div>
+    <div class="row">
+      <div style="flex:1;min-width:180px">
+        <div class="row"><span class="label">Last pull speed</span><span class="small" id="rfdtxt">best –</span></div>
+        <div class="meter"><i id="meter"></i><u id="need" hidden></u></div>
+      </div>
+      <span class="chip">Load cell: <b id="srcchip">Simulated</b></span>
+    </div>
+    <p class="small" id="simnote">No Tindeq connected? Press and hold the scene (or the space bar) to jump.</p>
+  </section>
+</div>
+
+<script>
+/* ---------- embedding (same protocol as Five Birds) ----------
+   parent → {type:"config", bestRFD:{L,R,B}, unit}   {type:"source", live}   {type:"force", kg, us}
+   game   → {type:"ready"}   {type:"result", ...} */
+const EMBED = window.parent !== window;
+const G = 9.80665;
+let liveForce = false, BEST = {L:0, R:0, B:0}, hand = "B";
+const $ = id => document.getElementById(id);
+addEventListener("message", e => {
+  const m = e.data || {};
+  if(m.type === "config"){ if(m.bestRFD) BEST = {L:0, R:0, B:0, ...m.bestRFD}; updateIntro(); }
+  if(m.type === "source"){ liveForce = !!m.live; $("srcchip").textContent = liveForce ? "Tindeq" : "Simulated"; $("simnote").hidden = liveForce; }
+  if(m.type === "force" && liveForce) onSample(Math.max(0, +m.kg || 0), +m.us || performance.now()*1000);
+});
+document.querySelectorAll("#handbtns .btn").forEach(b => b.onclick = () => { hand = b.dataset.hand; document.querySelectorAll("#handbtns .btn").forEach(x => x.classList.toggle("sel", x === b)); updateIntro(); });
+function updateIntro(){
+  const best = BEST[hand];
+  $("ov-s").textContent = best ? `Your best pull speed${hand === "B" ? "" : hand === "L" ? " (left)" : " (right)"}: ${Math.round(best)} N/s. Rocks are sized from it.` : "First time with this hand: 3 practice jumps on flat ground set your rock sizes.";
+  $("rfdtxt").textContent = best ? `best ${Math.round(best)} N/s` : "best –";
+}
+
+/* ---------- pull detection + RFD ---------- */
+const ONSET = 1.5, RELEASE = 0.8, WIN = 200000; // kg, kg, µs
+let armed = true, pull = null; // {t0, f0, rfd, done}
+function onSample(kg, us){
+  curForce = kg;
+  if(!pull && armed && kg >= ONSET){ pull = {t0:us, f0:kg, est:0, done:false}; armed = false; startJump(); }
+  if(pull && !pull.done){
+    const dt = us - pull.t0;
+    if(dt > 30000) pull.est = (kg - pull.f0)*G/(dt/1e6);
+    steerJump(pull.est);
+    if(dt >= WIN){ pull.done = true; pull.rfd = Math.max(0, pull.est); landRFD(pull.rfd); }
+  }
+  if(kg < RELEASE){ armed = true; if(pull && pull.done) pull = null; }
+}
+
+/* ---------- simulated pull (tap/hold or space) ---------- */
+let simDown = 0, simUp = 0, simUs = 0, curForce = 0;
+const stageEl = $("stage");
+const press = () => { if(liveForce) return; simDown = performance.now(); simUp = 0; ensureAudio(); };
+const release = () => { if(liveForce || !simDown) return; simUp = performance.now(); };
+stageEl.addEventListener("pointerdown", e => { if(e.target.closest(".overlay")) return; e.preventDefault(); press(); });
+addEventListener("pointerup", release); addEventListener("pointercancel", release);
+addEventListener("keydown", e => { if(e.code === "Space"){ e.preventDefault(); if(!simDown || simUp) press(); } });
+addEventListener("keyup", e => { if(e.code === "Space"){ e.preventDefault(); release(); } });
+function simStep(dt){
+  if(liveForce) return;
+  // a press ramps force fast (a snappy pull); releasing drops it
+  const ref = BEST[hand] || 900; // N/s
+  if(simDown && !simUp) curSim = Math.min(40, curSim + (ref*0.95/G)*dt*(0.9 + Math.random()*0.2));
+  else { curSim = Math.max(0, curSim - 120*dt); if(curSim === 0) simDown = 0; }
+  simUs += dt*1e6; onSample(curSim, simUs);
+}
+let curSim = 0;
+
+/* ---------- game state ---------- */
+const cv = $("cv"), cx = cv.getContext("2d");
+let W = 0, H = 0;
+function resize(){ const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2); W = r.width; H = r.height; cv.width = Math.round(W*d); cv.height = Math.round(H*d); cx.setTransform(d,0,0,d,0,0); }
+new ResizeObserver(resize).observe(cv); resize();
+const groundY = () => H*0.8, goatX = () => W*0.22;
+const MAXJ = () => H*0.5;               // apex for a pull at 110% of best
+const APEX_T = 0.58;                     // seconds to apex for the max jump (floaty, Mario-style)
+const grav = () => 2*MAXJ()/(APEX_T*APEX_T);
+const SPACING = 6;                       // seconds between rocks (rest between max-speed pulls)
+const JUMPS = 8;
+
+let mode = "intro"; // intro | calib | run | over
+let goat = {y:0, vy:0, air:false, apex:0, steer:false, run:0, squish:0};
+let rocks = [], world = 0, speed = 0, spawnT = 0, hearts = 3, score = 0, jumps = [], calib = [], spawned = 0;
+let pops = [];
+
+function apexFor(rfd){ const best = BEST[hand] || 900; return Math.min(1.25, rfd/best/1.1)*MAXJ(); }
+function startJump(){
+  if(mode !== "run" && mode !== "calib") return;
+  if(goat.air) return;
+  goat.air = true; goat.steer = true; goat.y = 0; goat.apex = MAXJ()*0.12; goat.vy = Math.sqrt(2*grav()*goat.apex); goat.squish = 1; beep(520, .06);
+}
+function steerJump(est){
+  if(!goat.steer) return;
+  const target = Math.max(MAXJ()*0.12, apexFor(Math.max(0, est)));
+  if(target > goat.y){ goat.apex = target; goat.vy = Math.sqrt(2*grav()*(target - goat.y)); }
+}
+function landRFD(rfd){
+  goat.steer = false;
+  const best = BEST[hand];
+  $("lastr").textContent = `${Math.round(rfd)} N/s`;
+  $("meter").style.width = Math.min(100, best ? rfd/best/1.25*100 : 60) + "%";
+  if(mode === "calib"){
+    calib.push(rfd);
+    popText(`${Math.round(rfd)} N/s`, goatX(), groundY() - apexFor(rfd) - 30, "#0F7A84");
+    if(calib.length >= 3){ BEST[hand] = Math.max(...calib); updateIntro(); setTimeout(() => startRun(), 900); }
+    else setCue(`Practice ${calib.length + 1} of 3`, "#15212A");
+    return;
+  }
+  const r = nextRock();
+  if(r){ r.rfd = rfd; }
+  if(rfd > (BEST[hand] || 0) && mode === "run"){ BEST[hand] = rfd; popText("New best!", goatX(), groundY() - apexFor(rfd) - 54, "#C8932B"); beep(1180, .15); }
+}
+function nextRock(){ return rocks.find(r => !r.judged && r.x + r.w > goatX() - 30); }
+
+function resetGoat(){ goat = {y:0, vy:0, air:false, apex:0, steer:false, run:0, squish:0}; }
+function startCalib(){ mode = "calib"; calib = []; rocks = []; resetGoat(); speed = W*0.18; $("ov").hidden = true; setCue("Practice 1 of 3", "#15212A"); }
+function startRun(){
+  mode = "run"; rocks = []; jumps = []; hearts = 3; score = 0; spawned = 0; spawnT = 2.2; resetGoat(); speed = W*0.26;
+  $("ov").hidden = true; renderHud(); setCue("Pull fast to jump!", "#15212A"); setTimeout(() => setCue(""), 1800);
+}
+$("go").onclick = () => { ensureAudio(); requestWake(); BEST[hand] ? startRun() : startCalib(); };
+
+function spawnRock(){
+  // Rock heights step up across the run: 45% → 85% of best pull speed.
+  const f = 0.45 + 0.40*(spawned/(JUMPS - 1)) + (Math.random() - 0.5)*0.06;
+  const need = Math.min(0.95, Math.max(0.4, f));
+  const h = apexFor(need*(BEST[hand] || 900))*0.78;
+  const kind = need > 0.75 ? "tall" : need > 0.6 ? "stack" : "rock";
+  rocks.push({x:W + 40, w:Math.max(26, W*0.05), h, need, kind, judged:false, seed:Math.random()});
+  spawned++;
+}
+function setCue(t, c){ const el = $("cue"); el.textContent = t; el.style.color = c || "#15212A"; }
+function popText(t, x, y, c){ pops.push({t, x, y, c, life:1}); }
+function renderHud(){ $("hearts").textContent = "♥".repeat(hearts) + "♡".repeat(3 - hearts); $("score").textContent = score; $("jumpn").textContent = jumps.length; $("jumpt").textContent = JUMPS; }
+
+function step(dt){
+  simStep(dt);
+  if(mode === "intro" || mode === "over"){ goat.run += dt*4; return; }
+  world += speed*dt; goat.run += dt*speed/(W*0.03);
+  // goat physics
+  if(goat.air){
+    goat.y += goat.vy*dt; goat.vy -= grav()*dt;
+    if(goat.y <= 0 && goat.vy < 0){ goat.y = 0; goat.vy = 0; goat.air = false; goat.steer = false; goat.squish = 0.8; }
+  }
+  goat.squish = Math.max(0, goat.squish - dt*4);
+  if(mode !== "run") return;
+  // rocks
+  spawnT -= dt;
+  if(spawnT <= 0 && spawned < JUMPS){ spawnRock(); spawnT = SPACING; }
+  rocks.forEach(r => r.x -= speed*dt);
+  const gx = goatX(), gw = W*0.09;
+  const r = nextRock();
+  // cue when the rock is about to reach the jump zone
+  if(r && !goat.air){ const lead = (r.x - gx)/speed; setCue(lead < 0.8 && lead > 0.15 ? "PULL!" : "", "#C8432B"); }
+  else if(goat.air) setCue("");
+  rocks.forEach(rk => {
+    if(rk.judged) return;
+    const over = gx + gw*0.28 > rk.x && gx - gw*0.28 < rk.x + rk.w;
+    if(over && goat.y < rk.h){
+      rk.judged = true; rk.hit = true; hearts--; beep(180, .25);
+      jumps.push({need:rk.need, rfd:rk.rfd || 0, cleared:false});
+      popText("Bonk!", gx, groundY() - rk.h - 20, "#C8432B"); goat.squish = 1.2; renderHud();
+      if(hearts <= 0) setTimeout(finish, 600);
+    } else if(rk.x + rk.w < gx - gw*0.28){
+      rk.judged = true; const margin = goat.y > 0 ? 1 : 0;
+      const clear = Math.max(0, (goat.apex - rk.h)/MAXJ());
+      const perfect = clear < 0.12;
+      score += perfect ? 150 : 100; jumps.push({need:rk.need, rfd:rk.rfd || 0, cleared:true});
+      popText(perfect ? "Perfect!" : "Nice!", gx + 30, groundY() - rk.h - 30, perfect ? "#C8932B" : "#2E8B57"); beep(perfect ? 990 : 760, .1); renderHud();
+      if(jumps.length >= JUMPS) setTimeout(finish, 900);
+    }
+  });
+  rocks = rocks.filter(rk => rk.x > -rk.w - 40);
+  // show the needed speed for the next rock on the meter
+  const nx = nextRock(), nd = $("need");
+  if(nx && BEST[hand]){ nd.hidden = false; nd.style.left = Math.min(100, nx.need/1.25*100) + "%"; } else nd.hidden = true;
+}
+
+function finish(){
+  if(mode === "over") return;
+  mode = "over"; setCue(""); releaseWake();
+  const cleared = jumps.filter(j => j.cleared).length;
+  const rfds = jumps.map(j => j.rfd).filter(Boolean);
+  const best = rfds.length ? Math.max(...rfds) : 0;
+  $("ov").hidden = false; $("handbtns").hidden = false;
+  $("ov-h").textContent = hearts > 0 ? "Summit!" : "Out of hearts";
+  $("ov-p").innerHTML = `Cleared <b>${cleared}</b> of ${jumps.length} rocks · score <b>${score}</b><br>Fastest pull: <b>${Math.round(best)} N/s</b>`;
+  $("go").textContent = "Run again"; updateIntro();
+  if(EMBED) parent.postMessage({type:"result", game:"ridge-runner", date:new Date().toISOString(), live:liveForce, hand, score, cleared, total:jumps.length,
+    bestRFD:Math.round(best), handBest:Math.round(BEST[hand] || 0), band:jumps.length ? +(cleared/jumps.length).toFixed(3) : 0,
+    jumps:jumps.map(j => ({need:+j.need.toFixed(2), rfd:Math.round(j.rfd), cleared:j.cleared}))}, "*");
+  beep(990, .25);
+}
+
+/* ---------- drawing ---------- */
+const clouds = Array.from({length:6}, () => ({x:Math.random(), y:.06 + Math.random()*.25, s:.6 + Math.random()*.8}));
+function ridge(off, base, amp, freq, color, seed){
+  cx.fillStyle = color; cx.beginPath(); cx.moveTo(0, H);
+  for(let x = 0; x <= W + 10; x += 10){ const t = (x + off)/W*freq; cx.lineTo(x, H*base - H*amp*(0.55*Math.sin(t*2.1 + seed) + 0.3*Math.sin(t*4.7 + seed*2) + 0.15*Math.sin(t*9.3 + seed*3) + 0.5)); }
+  cx.lineTo(W, H); cx.closePath(); cx.fill();
+}
+function drawRock(r){
+  const gy = groundY(), x = r.x, w = r.w, h = r.h;
+  cx.save();
+  if(r.kind === "rock"){
+    cx.fillStyle = "#9AA5AE"; cx.strokeStyle = "#5E6B75"; cx.lineWidth = 2;
+    cx.beginPath(); cx.moveTo(x, gy); cx.quadraticCurveTo(x - w*0.05, gy - h*0.7, x + w*0.3, gy - h); cx.quadraticCurveTo(x + w*0.75, gy - h*1.05, x + w, gy - h*0.5); cx.lineTo(x + w*1.05, gy); cx.closePath(); cx.fill(); cx.stroke();
+    cx.fillStyle = "rgba(255,255,255,.35)"; cx.beginPath(); cx.ellipse(x + w*0.35, gy - h*0.8, w*0.15, h*0.08, -0.4, 0, 7); cx.fill();
+  } else {
+    // stacked boulders, taller for harder rocks
+    const n = r.kind === "tall" ? 3 : 2, bh = h/n;
+    for(let i = 0; i < n; i++){
+      const bw = w*(1 - i*0.12), bx = x + (w - bw)/2 + (i % 2 ? 3 : -3), by = gy - bh*(i + 1);
+      cx.fillStyle = i % 2 ? "#A7B1B9" : "#8E9AA3"; cx.strokeStyle = "#5E6B75"; cx.lineWidth = 2;
+      cx.beginPath(); cx.roundRect ? cx.roundRect(bx, by, bw, bh + 2, Math.min(14, bh*0.45)) : cx.rect(bx, by, bw, bh + 2); cx.fill(); cx.stroke();
+    }
+    if(r.kind === "tall"){ cx.fillStyle = "#E85D75"; cx.beginPath(); cx.moveTo(x + w/2, gy - h - 2); cx.lineTo(x + w/2, gy - h - 22); cx.stroke(); cx.beginPath(); cx.moveTo(x + w/2, gy - h - 22); cx.lineTo(x + w/2 + 14, gy - h - 17); cx.lineTo(x + w/2, gy - h - 12); cx.fill(); }
+  }
+  cx.restore();
+}
+// A small, round, fluffy goat with a red scarf.
+function drawGoat(x, y, s, run, air, squish, vy){
+  cx.save(); cx.translate(x, y);
+  const sq = 1 + squish*0.18, st = 1 - squish*0.15;
+  cx.scale(s*sq, s*st);
+  const legA = air ? 0.6 : Math.sin(run)*0.6, legB = air ? -0.5 : -Math.sin(run)*0.6;
+  const tilt = air ? Math.max(-0.35, Math.min(0.3, -vy/1400)) : 0;
+  cx.rotate(tilt);
+  const ink = "#3B3330";
+  cx.lineCap = "round"; cx.lineJoin = "round";
+  // legs (back pair darker)
+  const leg = (lx, a, col) => { cx.save(); cx.translate(lx, -14); cx.rotate(a); cx.strokeStyle = col; cx.lineWidth = 7; cx.beginPath(); cx.moveTo(0, 0); cx.lineTo(0, 16); cx.stroke(); cx.fillStyle = "#4A3F3A"; cx.beginPath(); cx.ellipse(0, 17, 4.5, 3, 0, 0, 7); cx.fill(); cx.restore(); };
+  leg(-14, legB, "#D9D2CB"); leg(12, legA, "#D9D2CB");
+  // tail
+  cx.fillStyle = "#FFFFFF"; cx.beginPath(); cx.ellipse(-30, -34, 7, 5, -0.6, 0, 7); cx.fill();
+  // fluffy body: overlapping puffs
+  cx.fillStyle = "#FFFFFF"; cx.strokeStyle = "#CFC7C0"; cx.lineWidth = 1.5;
+  [[-20,-28,13],[-6,-34,15],[10,-30,14],[-12,-18,13],[6,-18,13],[18,-22,10]].forEach(([px,py,r]) => { cx.beginPath(); cx.arc(px, py, r, 0, 7); cx.fill(); cx.stroke(); });
+  cx.fillStyle = "#FFFFFF"; [[-20,-28,12],[-6,-34,14],[10,-30,13],[-12,-18,12],[6,-18,12],[18,-22,9]].forEach(([px,py,r]) => { cx.beginPath(); cx.arc(px, py, r, 0, 7); cx.fill(); });
+  // front legs on top
+  leg(-6, legA, "#F2EDE8"); leg(20, legB, "#F2EDE8");
+  // scarf
+  cx.fillStyle = "#E8505B"; cx.beginPath(); cx.ellipse(24, -36, 9, 6, 0.5, 0, 7); cx.fill();
+  cx.beginPath(); cx.moveTo(18, -34); cx.quadraticCurveTo(8 - (air ? 10 : 4)*Math.sin(run*0.5 + 1), -30, 2, -24 + (air ? -6 : 0)); cx.lineTo(8, -22); cx.quadraticCurveTo(14, -28, 22, -31); cx.closePath(); cx.fill();
+  // head
+  cx.save(); cx.translate(32, -48);
+  // horns
+  cx.strokeStyle = "#B08A5A"; cx.lineWidth = 4.5;
+  cx.beginPath(); cx.moveTo(-6, -10); cx.quadraticCurveTo(-14, -24, -24, -20); cx.stroke();
+  cx.beginPath(); cx.moveTo(2, -11); cx.quadraticCurveTo(-4, -27, -14, -26); cx.stroke();
+  // ears
+  cx.fillStyle = "#F4E7E0"; cx.strokeStyle = "#CFC7C0"; cx.lineWidth = 1.5;
+  cx.beginPath(); cx.ellipse(-13, -4, 10, 4.5, 0.5, 0, 7); cx.fill(); cx.stroke();
+  cx.fillStyle = "#F7B9C4"; cx.beginPath(); cx.ellipse(-13, -4, 6, 2.2, 0.5, 0, 7); cx.fill();
+  // face
+  cx.fillStyle = "#FFFFFF"; cx.strokeStyle = "#CFC7C0";
+  cx.beginPath(); cx.ellipse(2, 0, 15, 13, 0.15, 0, 7); cx.fill(); cx.stroke();
+  cx.beginPath(); cx.ellipse(12, 5, 9, 7.5, 0.2, 0, 7); cx.fill(); cx.stroke();
+  // fluffy forelock
+  cx.fillStyle = "#FFFFFF"; [[-4,-11,6],[2,-12,6],[8,-10,5]].forEach(([px,py,r]) => { cx.beginPath(); cx.arc(px, py, r, 0, 7); cx.fill(); });
+  // eye: big, with shine; squeezes shut on a bonk
+  if(squish > 1){ cx.strokeStyle = ink; cx.lineWidth = 2.2; cx.beginPath(); cx.moveTo(1, -3); cx.lineTo(7, -1); cx.moveTo(1, 1); cx.lineTo(7, -1); cx.stroke(); }
+  else { cx.fillStyle = ink; cx.beginPath(); cx.ellipse(4, -2, 3.6, 4.4, 0, 0, 7); cx.fill(); cx.fillStyle = "#FFFFFF"; cx.beginPath(); cx.arc(5.3, -3.6, 1.4, 0, 7); cx.fill(); }
+  // blush, nose, smile
+  cx.fillStyle = "rgba(247,150,170,.55)"; cx.beginPath(); cx.ellipse(6, 5, 3.6, 2.2, 0, 0, 7); cx.fill();
+  cx.fillStyle = "#E98A9C"; cx.beginPath(); cx.ellipse(19, 3, 2.4, 1.8, 0, 0, 7); cx.fill();
+  cx.strokeStyle = ink; cx.lineWidth = 1.4; cx.beginPath(); cx.arc(16, 7, 3, 0.2, Math.PI - 0.4); cx.stroke();
+  // beard tuft
+  cx.fillStyle = "#FFFFFF"; cx.strokeStyle = "#CFC7C0"; cx.beginPath(); cx.moveTo(10, 11); cx.quadraticCurveTo(12, 21, 15, 22); cx.quadraticCurveTo(15, 15, 16, 11); cx.closePath(); cx.fill(); cx.stroke();
+  cx.restore();
+  cx.restore();
+}
+function draw(){
+  const g = cx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, "#EAF6FD"); g.addColorStop(1, "#FFF7FB");
+  cx.fillStyle = g; cx.fillRect(0, 0, W, H);
+  cx.save(); cx.fillStyle = "#FFFFFF"; cx.shadowColor = "rgba(120,150,190,.25)"; cx.shadowBlur = 10;
+  clouds.forEach(c => { const x = ((c.x*W*1.4 - world*0.08*c.s) % (W*1.4) + W*1.4) % (W*1.4) - W*0.2, y = c.y*H, r = 15*c.s*H/300;
+    cx.beginPath(); cx.arc(x, y, r, 0, 7); cx.arc(x + r*1.1, y - r*.4, r*1.2, 0, 7); cx.arc(x + r*2.2, y, r*.9, 0, 7); cx.fill(); });
+  cx.restore();
+  ridge(world*0.15, 0.6, 0.3, 2.2, "#F0E8FA", 1);
+  ridge(world*0.35, 0.72, 0.22, 3, "#E3F3EE", 4);
+  ridge(world*0.6, 0.82, 0.12, 4.5, "#F8E6F0", 7);
+  // ground with grass tufts and wildflowers
+  const gy = groundY();
+  cx.fillStyle = "#5C7A5E"; cx.fillRect(0, gy, W, H - gy);
+  cx.fillStyle = "#6E8F6E"; cx.fillRect(0, gy, W, 6);
+  for(let k = 0; k < 18; k++){ const x = ((k*83.7 - world) % (W + 40) + W + 40) % (W + 40) - 20, y = gy + 10 + (k % 4)*H*0.03;
+    cx.strokeStyle = "rgba(255,255,255,.18)"; cx.lineWidth = 1.5; cx.beginPath(); cx.moveTo(x - 5, y); cx.lineTo(x, y - 6); cx.lineTo(x + 5, y); cx.stroke();
+    if(k % 3 === 0){ cx.fillStyle = ["#F7D354","#F49AC1","#FFFFFF"][k % 9 / 3 | 0]; cx.beginPath(); cx.arc(x + 9, y - 3, 2.4, 0, 7); cx.fill(); } }
+  // jump zone hint
+  if(mode === "run"){ cx.fillStyle = "rgba(53,179,189,.16)"; cx.fillRect(goatX() + W*0.05, gy, W*0.25, 5); }
+  rocks.forEach(drawRock);
+  const sc = Math.max(0.7, H/360);
+  // shadow
+  cx.fillStyle = "rgba(0,0,0,.18)"; const shw = 30*sc*Math.max(0.4, 1 - goat.y/MAXJ()*0.6);
+  cx.beginPath(); cx.ellipse(goatX() + 4*sc, gy + 3, shw, 5*sc, 0, 0, 7); cx.fill();
+  drawGoat(goatX(), gy - goat.y - 2*sc + (goat.air ? 0 : Math.abs(Math.sin(goat.run))*-2*sc), sc, goat.run, goat.air, goat.squish, goat.vy);
+  // floating texts
+  pops.forEach(p => { cx.globalAlpha = Math.max(0, p.life); cx.fillStyle = p.c; cx.font = `800 ${Math.round(20*sc)}px 'Big Shoulders Display', sans-serif`; cx.textAlign = "center"; cx.fillText(p.t, p.x, p.y - (1 - p.life)*30); cx.globalAlpha = 1; });
+}
+
+/* ---------- audio + wake ---------- */
+let ac = null, wake = null;
+function ensureAudio(){ try{ ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if(ac.state === "suspended") ac.resume(); }catch(e){} }
+function beep(f, d){ if(!ac) return; try{ const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = f; g.gain.setValueAtTime(.16, ac.currentTime); g.gain.exponentialRampToValueAtTime(.001, ac.currentTime + d); o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime + d); }catch(e){} }
+async function requestWake(){ try{ wake = await navigator.wakeLock?.request("screen"); }catch(e){} }
+function releaseWake(){ try{ wake?.release(); }catch(e){} wake = null; }
+
+/* ---------- loop ---------- */
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(0.033, (now - last)/1000); last = now;
+  step(dt);
+  pops.forEach(p => p.life -= dt*1.1); pops = pops.filter(p => p.life > 0);
+  if(W > 0) draw();
+  requestAnimationFrame(frame);
+}
+updateIntro(); requestAnimationFrame(frame);
+if(EMBED) parent.postMessage({type:"ready", game:"ridge-runner"}, "*");
+</script>
+</body>
+</html>

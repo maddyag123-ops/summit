@@ -12,7 +12,8 @@ export const BIRD_PCTS = [20, 30, 40, 50, 60];
 const BIRD_NAMES = ["Sparrow", "Kingfisher", "Crow", "Hawk", "Eagle"];
 
 const GAMES = [
-  { id: "five-birds", name: "Five Birds Warm-Up", blurb: "Five sets, five birds. Pull to fly and keep your bird in the green band.", src: "/games/five-birds.html", ready: true },
+  { id: "five-birds", name: "Five Birds Warm-Up", blurb: "Five sets, five birds. Pull to fly and keep your bird in the green band.", src: "/games/five-birds.html", ready: true, needsMax: true },
+  { id: "ridge-runner", name: "Ridge Runner", blurb: "Help the goat over the rocks. Pull fast: the quicker you build force, the higher she jumps. Do Five Birds first to warm up.", src: "/games/ridge-runner.html", ready: true, needsMax: false },
   { id: "soon-1", name: "More finger games", blurb: "Coming soon.", ready: false },
 ];
 
@@ -32,12 +33,19 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
     onBack={() => setScreen("list")}
     onSave={(kg, source) => { setProfile(p => ({ ...p, gameMax: { kg, source, date: todayStr() } })); setScreen(game ? "play" : "list"); }} />;
 
-  if (screen === "play" && game) return <GamePlayer game={game} unit={unit} maxKg={max.kg}
+  if (screen === "play" && game) return <GamePlayer game={game} unit={unit} maxKg={max?.kg || 0} bestRFD={profile?.gameBestRFD || {}}
     onBack={() => setScreen("list")} onChangeMax={() => setScreen("setup")}
-    onResult={(r) => setDailyData(prev => {
-      const day = todayStr(), d = prev[day] || {};
-      return { ...prev, [day]: { ...d, games: [...(d.games || []), r] } };
-    })} />;
+    onResult={(r) => {
+      setDailyData(prev => {
+        const day = todayStr(), d = prev[day] || {};
+        return { ...prev, [day]: { ...d, games: [...(d.games || []), r] } };
+      });
+      // Ridge Runner: keep each hand's best pull speed, which sizes the rocks next time.
+      if (r.game === "ridge-runner" && r.handBest > 0) setProfile(p => {
+        const cur = p.gameBestRFD || {};
+        return r.handBest > (cur[r.hand] || 0) ? { ...p, gameBestRFD: { ...cur, [r.hand]: r.handBest } } : p;
+      });
+    }} />;
 
   const fmt = (kg) => `${(unit === "lbs" ? kg * KG2LB : kg).toFixed(0)} ${unit}`;
   return (
@@ -51,7 +59,7 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
         <button onClick={() => { setGame(null); setScreen("setup"); }} className="text-xs text-sky-300 font-semibold">{max ? "Change" : "Set it"}</button>
       </div>
       {GAMES.map(g => (
-        <button key={g.id} disabled={!g.ready} onClick={() => { setGame(g); setScreen(max ? "play" : "setup"); }}
+        <button key={g.id} disabled={!g.ready} onClick={() => { setGame(g); setScreen(max || !g.needsMax ? "play" : "setup"); }}
           className={`w-full text-left rounded-2xl p-4 border flex items-center justify-between ${g.ready ? "bg-gradient-to-r from-sky-500/15 to-emerald-500/10 border-sky-500/30" : "bg-slate-900/40 border-slate-800 opacity-60"}`}>
           <div>
             <div className="font-bold text-slate-100">{g.name}</div>
@@ -62,11 +70,13 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
       ))}
       {history.length > 0 && (
         <div className="bg-slate-800/40 border border-slate-700/30 rounded-2xl p-3">
-          <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-2">Recent warm-ups · time in band</div>
+          <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-2">Recent games</div>
           {history.slice(0, 8).map((h, i) => (
             <div key={i} className="flex items-center justify-between py-1.5 border-b border-slate-800 last:border-0 text-sm">
-              <span className="text-slate-400">{new Date(h.date).toLocaleDateString("en-US", { month: "short", day: "numeric" })}{h.live ? "" : " · simulated"}</span>
-              <span className={`font-mono font-bold ${h.band >= 0.6 ? "text-emerald-400" : h.band >= 0.35 ? "text-amber-400" : "text-red-400"}`}>{Math.round(h.band * 100)}%</span>
+              <span className="text-slate-400">{new Date(h.date).toLocaleDateString("en-US", { month: "short", day: "numeric" })} · {h.game === "ridge-runner" ? `Ridge Runner${h.hand && h.hand !== "B" ? ` (${h.hand})` : ""}` : "Five Birds"}{h.live ? "" : " · simulated"}</span>
+              {h.game === "ridge-runner"
+                ? <span className="font-mono font-bold text-slate-200">{h.cleared}/{h.total} · {h.bestRFD} N/s</span>
+                : <span className={`font-mono font-bold ${h.band >= 0.6 ? "text-emerald-400" : h.band >= 0.35 ? "text-amber-400" : "text-red-400"}`}>{Math.round(h.band * 100)}% in band</span>}
             </div>
           ))}
         </div>
@@ -172,7 +182,7 @@ function MaxTest({ unit, onDone, onCancel }) {
 }
 
 // Runs a game page and feeds it targets and live force.
-function GamePlayer({ game, unit, maxKg, onBack, onChangeMax, onResult }) {
+function GamePlayer({ game, unit, maxKg, bestRFD, onBack, onChangeMax, onResult }) {
   const frame = useRef(null);
   const [live, setLive] = useState(isConnected());
   const [err, setErr] = useState("");
@@ -180,7 +190,7 @@ function GamePlayer({ game, unit, maxKg, onBack, onChangeMax, onResult }) {
   const targets = BIRD_PCTS.map(p => Math.round(maxKg * p) / 100);
   const post = (m) => frame.current?.contentWindow?.postMessage(m, window.location.origin);
   const sendConfig = () => {
-    post({ type: "config", targets, pcts: BIRD_PCTS, unit, maxKg, note: `Targets are ${BIRD_PCTS.join(", ")}% of your max pull (${(unit === "lbs" ? maxKg * KG2LB : maxKg).toFixed(0)} ${unit}).` });
+    post({ type: "config", targets, pcts: BIRD_PCTS, unit, maxKg, bestRFD, note: `Targets are ${BIRD_PCTS.join(", ")}% of your max pull (${(unit === "lbs" ? maxKg * KG2LB : maxKg).toFixed(0)} ${unit}).` });
     post({ type: "source", live: isConnected() });
   };
 
@@ -198,7 +208,7 @@ function GamePlayer({ game, unit, maxKg, onBack, onChangeMax, onResult }) {
     if (!live) return;
     startStream().catch(() => {});
     post({ type: "source", live: true });
-    const unsub = subscribe((kg) => post({ type: "force", kg }));
+    const unsub = subscribe((kg, us) => post({ type: "force", kg, us }));
     return () => { unsub(); stopStream(); };
   }, [live]);
 
@@ -213,14 +223,14 @@ function GamePlayer({ game, unit, maxKg, onBack, onChangeMax, onResult }) {
       <div className="flex items-center justify-between px-2">
         <button onClick={onBack} className="flex items-center gap-1.5 text-xs text-sky-400"><ChevronLeft size={14} /> Games</button>
         <div className="flex items-center gap-2">
-          <button onClick={onChangeMax} className="text-[11px] text-slate-400">Max {(unit === "lbs" ? maxKg * KG2LB : maxKg).toFixed(0)} {unit}</button>
+          {game.needsMax && <button onClick={onChangeMax} className="text-[11px] text-slate-400">Max {(unit === "lbs" ? maxKg * KG2LB : maxKg).toFixed(0)} {unit}</button>}
           {bluetoothAvailable()
             ? <button onClick={connect} disabled={live} className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 ${live ? "bg-emerald-500/15 text-emerald-300" : "bg-sky-500/15 text-sky-300 border border-sky-500/30"}`}><Bluetooth size={11} />{live ? "Tindeq connected" : "Connect Tindeq"}</button>
             : <span className="text-[10px] text-slate-500">No Bluetooth here: simulated</span>}
         </div>
       </div>
       {err && <p className="text-xs text-red-300 px-2">{err}</p>}
-      {saved && <div className="mx-2 text-xs text-emerald-200 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">Saved: {Math.round(saved.band * 100)}% in band{saved.live ? "" : " (simulated)"}.</div>}
+      {saved && <div className="mx-2 text-xs text-emerald-200 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">Saved: {saved.game === "ridge-runner" ? `${saved.cleared}/${saved.total} rocks, fastest pull ${saved.bestRFD} N/s` : `${Math.round(saved.band * 100)}% in band`}{saved.live ? "" : " (simulated)"}.</div>}
       <iframe ref={frame} src={game.src} title={game.name} onLoad={sendConfig}
         className="w-full rounded-2xl border border-slate-800 bg-slate-950" style={{ height: "calc(100vh - 170px)", minHeight: 560 }} />
     </div>
