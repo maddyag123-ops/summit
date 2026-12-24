@@ -18,7 +18,7 @@ const BIRD_NAMES = ["Sparrow", "Kingfisher", "Crow", "Hawk", "Eagle"];
 
 const GAMES = [
   { id: "five-birds", name: "Five Birds Warm-Up", blurb: "Five sets, five birds. Pull to fly and keep your bird in the green band.", src: "/games/five-birds.html", ready: true, needsMax: true },
-  { id: "ridge-runner", name: "Ridge Runner", blurb: "Help the goat over the rocks. Pull fast: the quicker you build force, the higher she jumps. Do Five Birds first to warm up.", src: "/games/ridge-runner.html", ready: true, needsMax: false },
+  { id: "ridge-runner", name: "Ridge Runner", blurb: "Help the goat over the rocks. Pull fast: the quicker you build force, the higher she jumps. Starts with two warm-up levels, then gets harder as you clear them.", src: "/games/ridge-runner.html", ready: true, needsMax: false },
   { id: "soon-1", name: "More finger games", blurb: "Coming soon.", ready: false },
 ];
 
@@ -82,7 +82,7 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
           <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-2">Recent games</div>
           {history.slice(0, 8).map((h, i) => (
             <div key={i} className="flex items-center justify-between py-1.5 border-b border-slate-800 last:border-0 text-sm">
-              <span className="text-slate-400">{new Date(h.date).toLocaleDateString("en-US", { month: "short", day: "numeric" })} · {h.game === "ridge-runner" ? `Ridge Runner${h.hand && h.hand !== "B" ? ` (${h.hand})` : ""}` : "Five Birds"}{h.live ? "" : " · simulated"}</span>
+              <span className="text-slate-400">{new Date(h.date).toLocaleDateString("en-US", { month: "short", day: "numeric" })} · {h.game === "ridge-runner" ? `Ridge Runner${RIDGE_LEVELS[h.difficulty] ? ` · ${RIDGE_LEVELS[h.difficulty]}` : ""}${h.hand && h.hand !== "B" ? ` (${h.hand})` : ""}` : "Five Birds"}{h.live ? "" : " · simulated"}</span>
               {h.game === "ridge-runner"
                 ? <span className="font-mono font-bold text-slate-200">{h.cleared}/{h.total} · {h.bestRFD} N/s</span>
                 : <span className={`font-mono font-bold ${h.band >= 0.6 ? "text-emerald-400" : h.band >= 0.35 ? "text-amber-400" : "text-red-400"}`}>{Math.round(h.band * 100)}% in band</span>}
@@ -190,6 +190,7 @@ function MaxTest({ unit, onDone, onCancel }) {
   );
 }
 
+const RIDGE_LEVELS = { warmup1: "Warm-up 1", warmup2: "Warm-up 2", easy: "Easy", medium: "Medium", hard: "Hard" };
 // Runs a game page and feeds it targets and live force.
 function GamePlayer({ game, unit, maxKg, bestRFD, bestSource, prefs, onPrefs, onSaveBest, onBack, onChangeMax, onResult }) {
   const level = BIRD_LEVELS[prefs.difficulty] ? prefs.difficulty : "medium";
@@ -256,7 +257,7 @@ function GamePlayer({ game, unit, maxKg, bestRFD, bestSource, prefs, onPrefs, on
         </div>
       )}
       {err && <p className="text-xs text-red-300 px-2">{err}</p>}
-      {saved && <div className="mx-2 text-xs text-emerald-200 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">Saved: {saved.game === "ridge-runner" ? `${saved.cleared}/${saved.total} rocks, fastest pull ${saved.bestRFD} N/s` : `${Math.round(saved.band * 100)}% in band`}{saved.live ? "" : " (simulated)"}.</div>}
+      {saved && <div className="mx-2 text-xs text-emerald-200 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">Saved: {saved.game === "ridge-runner" ? `${RIDGE_LEVELS[saved.difficulty] || ""} ${saved.cleared}/${saved.total} jumps, fastest pull ${saved.bestRFD} N/s` : `${Math.round(saved.band * 100)}% in band`}{saved.live ? "" : " (simulated)"}.</div>}
       <iframe ref={frame} src={game.src} title={game.name} onLoad={sendConfig}
         className="w-full rounded-2xl border border-slate-800 bg-slate-950" style={{ height: "calc(100vh - 170px)", minHeight: 560 }} />
     </div>

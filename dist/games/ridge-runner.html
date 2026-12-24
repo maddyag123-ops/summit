@@ -30,7 +30,7 @@ canvas{display:block;width:100%;height:100%}
 .hud b{font-family:var(--f-display);font-size:22px;font-weight:800;font-variant-numeric:tabular-nums}
 .hud .cue{position:absolute;left:50%;top:22%;transform:translateX(-50%);font-family:var(--f-display);font-weight:800;font-size:clamp(26px,6vw,48px);letter-spacing:.05em;text-transform:uppercase;white-space:nowrap;text-shadow:0 2px 0 #fff}
 .hud .pop{position:absolute;font-family:var(--f-display);font-weight:800;font-size:clamp(18px,3.6vw,28px);text-shadow:0 2px 0 #fff;transition:transform .6s ease-out,opacity .6s ease-out}
-.overlay{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:16px;background:rgba(15,22,27,.55);color:#fff}
+.overlay{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:16px;background:rgba(15,22,27,.74);color:#fff}
 .overlay h2{font-family:var(--f-display);font-weight:800;font-size:clamp(30px,7vw,54px);text-transform:uppercase;margin:0;line-height:1}
 .overlay p{margin:6px auto 0;max-width:42ch;color:#DDE7EB;font-size:14px}
 .btns{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:14px}
@@ -51,6 +51,10 @@ canvas{display:block;width:100%;height:100%}
 .charbtn canvas{width:100%;max-width:110px;aspect-ratio:4/3;height:auto}
 .seg{display:flex;gap:6px;flex-wrap:wrap}
 .seg .btn{flex:1;padding:9px 10px;font-size:13px}
+#diffbtns{display:grid;grid-template-columns:repeat(6,1fr)}
+#diffbtns .btn{grid-column:span 2}#diffbtns .btn:nth-child(-n+2){grid-column:span 3}
+.stage:has(.overlay:not([hidden])) .hud{visibility:hidden}
+@media (max-width:480px){.overlay{padding:10px}.overlay h2{font-size:28px}.overlay p{font-size:13px;line-height:1.35}.overlay .btns{margin-top:8px}.overlay .btn{padding:9px 14px}}
 .speedrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .speedrow input{width:100px;font:700 16px var(--f-mono);padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 .results{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
@@ -65,14 +69,14 @@ canvas{display:block;width:100%;height:100%}
       <canvas id="cv"></canvas>
       <div class="hud">
         <div class="tl"><span id="hearts">♥♥♥</span> &nbsp;<b id="score">0</b></div>
-        <div class="tr">Jump <b id="jumpn">0</b>/<span id="jumpt">8</span><br><span id="lastr">–</span></div>
+        <div class="tr"><span id="lvl"></span><br>Jump <b id="jumpn">0</b>/<span id="jumpt">8</span><br><span id="lastr">–</span></div>
         <div class="cue" id="cue"></div>
       </div>
       <div class="overlay" id="ov">
         <div>
           <h2 id="ov-h">Ridge Runner</h2>
-          <p id="ov-p">Pull <b>fast</b> to jump: the quicker you build force, the higher you go. At a <b>river</b>, jump and then <b>keep pulling</b> to float across under the umbrella. Let go fully between jumps. Pick your runner below.</p>
-          <div class="btns"><button class="btn primary" id="go">Start</button></div>
+          <p id="ov-p">Pull <b>fast</b> to jump. Quicker pulls go higher. At a <b>river</b>, jump and <b>keep pulling</b> to float across. Let go fully between jumps.</p>
+          <div class="btns"><button class="btn primary" id="go">Start</button><button class="btn" id="stop" hidden>Stop here</button></div>
           <p class="small" id="ov-s" style="color:#B9C7CD"></p>
         </div>
       </div>
@@ -96,13 +100,11 @@ canvas{display:block;width:100%;height:100%}
       <button class="btn sel" data-hand="B">Both</button>
       <button class="btn" data-hand="R">Right</button>
     </div>
-    <div><span class="label">Difficulty</span></div>
+    <div><span class="label">Start at</span></div>
     <div class="seg" id="diffbtns">
-      <button class="btn" data-diff="easy">Easy</button>
-      <button class="btn sel" data-diff="medium">Medium</button>
-      <button class="btn" data-diff="hard">Hard</button>
     </div>
     <p class="small" id="diffnote"></p>
+    <p class="small">Finish all 8 jumps with a heart left and you move up a level.</p>
     <div><span class="label">Your best pull speed</span></div>
     <div class="speedrow">
       <b id="bestshow" style="font-family:var(--f-display);font-size:24px">–</b>
@@ -123,15 +125,26 @@ const G = 9.80665;
 let liveForce = false, BEST = {L:0, R:0, B:0}, hand = "B";
 let UNIT = "kg", MAXKG = 0, calibPeak = 0;
 const du = kg => UNIT === "lbs" ? kg*2.20462 : kg;
-// Difficulty: rock heights as a share of best pull speed (first rock → last),
-// the river hold target as a share of max pull, and seconds of hold per river.
+// Levels, easiest first. Clearing one moves you on to the next.
+//   lo → hi  pull speed the first → last rock needs, as a share of your best
+//   scale    share of your best that gives a full-height jump, so gentle levels
+//            still jump high without a hard pull
+//   hold     river hold target as a share of max pull;  river  seconds of hold
 const DIFF = {
-  easy:   {lo:0.30, hi:0.60, hold:0.30, river:2.0, note:"Rocks 30–60% of your best pull speed. Rivers: hold 30% of max for 2 s."},
-  medium: {lo:0.45, hi:0.85, hold:0.40, river:2.4, note:"Rocks 45–85% of your best pull speed. Rivers: hold 40% of max for 2.4 s."},
-  hard:   {lo:0.60, hi:1.00, hold:0.50, river:3.0, note:"Rocks 60–100% of your best pull speed. Rivers: hold 50% of max for 3 s."}
+  warmup1: {name:"Warm-up 1", lo:0.20, hi:0.35, scale:0.40, hold:0.20, river:1.5},
+  warmup2: {name:"Warm-up 2", lo:0.30, hi:0.50, scale:0.55, hold:0.25, river:1.8},
+  easy:    {name:"Easy",      lo:0.40, hi:0.65, scale:0.70, hold:0.30, river:2.0},
+  medium:  {name:"Medium",    lo:0.50, hi:0.85, scale:0.90, hold:0.40, river:2.4},
+  hard:    {name:"Hard",      lo:0.60, hi:1.00, scale:1.00, hold:0.50, river:3.0}
 };
-let difficulty = "medium", character = "goat", bestSource = {};
-const D = () => DIFF[difficulty];
+const LEVELS = Object.keys(DIFF);
+const REST = 20;                         // seconds of rest before the next level starts
+// difficulty = the level you chose to start from (saved). level = the one being played.
+let difficulty = "warmup1", level = "warmup1", character = "goat", bestSource = {};
+const D = () => DIFF[level];
+const nextLevel = () => LEVELS[LEVELS.indexOf(level) + 1] || null;
+const pct = v => Math.round(v*100);
+const levelNote = d => `Rocks need ${pct(d.lo)}–${pct(d.hi)}% of your best pull speed. Rivers: hold ${pct(d.hold)}% of max for ${d.river} s.`;
 // River crossings: hold at least this much force to keep the umbrella open.
 // A share of max pull when known, otherwise of the practice-jump peak.
 const holdKg = () => MAXKG ? MAXKG*D().hold : calibPeak ? calibPeak*D().hold*1.25 : 12;
@@ -145,7 +158,7 @@ addEventListener("message", e => {
     if(m.bestSource) bestSource = {...m.bestSource};
     if(m.unit) UNIT = m.unit === "lbs" ? "lbs" : "kg"; if(m.maxKg) MAXKG = +m.maxKg;
     const pr = m.prefs || {};
-    if(DIFF[pr.difficulty]) difficulty = pr.difficulty;
+    if(DIFF[pr.difficulty] && mode === "intro") difficulty = level = pr.difficulty;
     if(CHARS.some(c => c.id === pr.character)) character = pr.character;
     if(["L","R","B"].includes(pr.hand)) hand = pr.hand;
     syncSetup(); updateIntro();
@@ -154,14 +167,15 @@ addEventListener("message", e => {
   if(m.type === "force" && liveForce) onSample(Math.max(0, +m.kg || 0), +m.us || performance.now()*1000);
 });
 document.querySelectorAll("#handbtns .btn").forEach(b => b.onclick = () => { hand = b.dataset.hand; syncSetup(); updateIntro(); savePrefs(); });
-document.querySelectorAll("#diffbtns .btn").forEach(b => b.onclick = () => { difficulty = b.dataset.diff; syncSetup(); savePrefs(); });
+$("diffbtns").innerHTML = LEVELS.map(k => `<button class="btn" data-diff="${k}">${DIFF[k].name}</button>`).join("");
+document.querySelectorAll("#diffbtns .btn").forEach(b => b.onclick = () => { difficulty = level = b.dataset.diff; if(mode === "over") $("go").textContent = `Play ${D().name}`; syncSetup(); savePrefs(); });
 $("bestsave").onclick = () => { const v = parseFloat($("bestin").value); if(v >= 100 && v <= 20000){ BEST[hand] = v; bestSource[hand] = "entered"; $("bestin").value = ""; updateIntro(); savePrefs(); } };
-$("retest").onclick = () => { if(mode === "run" || mode === "calib") return; ensureAudio(); requestWake(); startCalib(); };
+$("retest").onclick = () => { if(mode === "run" || mode === "calib" || mode === "rest") return; ensureAudio(); requestWake(); startCalib(); };
 function syncSetup(){
   document.querySelectorAll("#handbtns .btn").forEach(x => x.classList.toggle("sel", x.dataset.hand === hand));
-  document.querySelectorAll("#diffbtns .btn").forEach(x => x.classList.toggle("sel", x.dataset.diff === difficulty));
+  document.querySelectorAll("#diffbtns .btn").forEach(x => x.classList.toggle("sel", x.dataset.diff === level));
   document.querySelectorAll(".charbtn").forEach(x => x.classList.toggle("sel", x.dataset.char === character));
-  $("diffnote").textContent = D().note;
+  $("diffnote").textContent = levelNote(D());
 }
 function updateIntro(){
   const best = BEST[hand], src = bestSource[hand];
@@ -180,9 +194,11 @@ function onSample(kg, us){
   if(!pull && armed && kg >= ONSET){ pull = {t0:us, f0:kg, est:0, done:false}; armed = false; startJump(); }
   if(pull && !pull.done){
     const dt = us - pull.t0;
+    pull.top = Math.max(pull.top || 0, kg - pull.f0);
     if(dt > 30000) pull.est = (kg - pull.f0)*G/(dt/1e6);
     steerJump(pull.est);
-    if(dt >= WIN){ pull.done = true; pull.rfd = Math.max(0, pull.est); landRFD(pull.rfd); }
+    if(dt >= WIN){ pull.done = true; // Let go before 200 ms: score the force reached, over the full window, not zero.
+      pull.rfd = Math.max(0, pull.est, pull.top*G/(WIN/1e6)); landRFD(pull.rfd); }
   }
   if(kg < RELEASE){ armed = true; if(pull && pull.done) pull = null; }
 }
@@ -223,8 +239,9 @@ let mode = "intro"; // intro | calib | run | over
 let goat = {y:0, vy:0, air:false, apex:0, steer:false, run:0, squish:0};
 let rocks = [], world = 0, speed = 0, spawnT = 0, hearts = 3, score = 0, jumps = [], calib = [], spawned = 0;
 let pops = [];
+let ending = false, restEnd = 0; // ending: last obstacle judged, finish() is on its way
 
-function apexFor(rfd){ const best = BEST[hand] || 900; return Math.min(1.25, rfd/best/1.1)*MAXJ(); }
+function apexFor(rfd){ const best = BEST[hand] || 900; return Math.min(1.25, rfd/best/D().scale/1.1)*MAXJ(); }
 function startJump(){
   if(mode !== "run" && mode !== "calib") return;
   if(goat.air) return;
@@ -258,12 +275,14 @@ function resetGoat(){ goat = {y:0, vy:0, air:false, apex:0, steer:false, run:0, 
 function startCalib(){ $("setup").hidden = true; mode = "calib"; calib = []; rocks = []; resetGoat(); speed = W*0.18; $("ov").hidden = true; setCue("Practice 1 of 3", "#15212A"); }
 function startRun(){
   $("setup").hidden = true;
-  mode = "run"; rocks = []; jumps = []; hearts = 3; score = 0; spawned = 0; resetGoat(); speed = W*0.26;
+  mode = "run"; ending = false; rocks = []; jumps = []; hearts = 3; score = 0; spawned = 0; resetGoat(); speed = W*0.26;
   // The first rock reaches the runner one SPACING after the start, the same gap as between rocks.
   spawnT = Math.max(0, SPACING - (W + 40 - goatX())/speed);
-  $("ov").hidden = true; renderHud(); setCue("Pull fast to jump!", "#15212A"); setTimeout(() => setCue(""), 1800);
+  $("ov").hidden = true; renderHud(); setCue(D().name, "#15212A"); setTimeout(() => setCue(""), 1800);
 }
-$("go").onclick = () => { ensureAudio(); requestWake(); BEST[hand] ? startRun() : startCalib(); };
+// Leave the climb and go back to the setup panel, on the level you chose to start from.
+$("stop").onclick = () => { mode = "over"; releaseWake(); level = difficulty; $("setup").hidden = false; $("stop").hidden = true; $("go").textContent = `Play ${D().name}`; syncSetup(); updateIntro(); };
+$("go").onclick = () => { $("stop").hidden = true; ensureAudio(); requestWake(); BEST[hand] ? startRun() : startCalib(); };
 
 const RIVER_AT = [2, 5]; // which obstacles are rivers (0-based)
 const riverS = () => D().river; // seconds of hold to float across
@@ -272,20 +291,29 @@ function spawnRock(){
     rocks.push({x:W + 40, w:speed*riverS(), h:0, need:0.5, kind:"river", judged:false, seed:Math.random()});
     spawned++; return;
   }
-  // Rock heights step up across the run: 45% → 85% of best pull speed.
-  const f = D().lo + (D().hi - D().lo)*(spawned/(JUMPS - 1)) + (Math.random() - 0.5)*0.06;
-  const need = Math.min(1.05, Math.max(0.25, f));
-  const h = apexFor(need*(BEST[hand] || 900))*0.78;
-  const kind = need > 0.75 ? "tall" : need > 0.6 ? "stack" : "rock";
-  rocks.push({x:W + 40, w:Math.max(26, W*0.05), h, need, kind, judged:false, seed:Math.random()});
+  // Rocks step up across the run, from D().lo to D().hi of best pull speed.
+  const f = D().lo + (D().hi - D().lo)*(spawned/(JUMPS - 1)) + (Math.random() - 0.5)*0.06*D().scale;
+  const need = Math.min(1, Math.max(D().lo, f));
+  // Height a pull at exactly `need` can clear: the runner must stay above the rock for
+  // as long as it takes to pass (plus a little slack), so low hops get lower rocks.
+  const w = Math.max(26, W*0.05), apex = apexFor(need*(BEST[hand] || 900));
+  const pass = (w + W*0.09*0.56)/speed + 0.14;
+  const h = Math.max(MAXJ()*0.08, Math.min(apex*0.78, apex - grav()*(pass/2)**2/2));
+  const size = need/D().scale, kind = size > 0.8 ? "tall" : size > 0.65 ? "stack" : "rock";
+  rocks.push({x:W + 40, w, h, need, apex, kind, judged:false, seed:Math.random()});
   spawned++;
 }
 function setCue(t, c){ const el = $("cue"); el.textContent = t; el.style.color = c || "#15212A"; }
 function popText(t, x, y, c){ pops.push({t, x, y, c, life:1}); }
-function renderHud(){ $("hearts").textContent = "♥".repeat(hearts) + "♡".repeat(3 - hearts); $("score").textContent = score; $("jumpn").textContent = jumps.length; $("jumpt").textContent = JUMPS; }
+function renderHud(){ $("hearts").textContent = "♥".repeat(hearts) + "♡".repeat(3 - hearts); $("score").textContent = score; $("jumpn").textContent = jumps.length; $("jumpt").textContent = JUMPS; $("lvl").textContent = D().name; }
 
 function step(dt){
   simStep(dt);
+  if(mode === "rest"){
+    goat.run += dt*4; const left = Math.ceil((restEnd - performance.now())/1000);
+    if(left <= 0) $("go").click(); else $("go").textContent = `Start ${D().name} (${left})`;
+    return;
+  }
   if(mode === "intro" || mode === "over"){ goat.run += dt*4; return; }
   world += speed*dt; goat.run += dt*speed/(W*0.03);
   // goat physics
@@ -320,12 +348,10 @@ function step(dt){
         rk.judged = true; rk.hit = true; hearts--; beep(160, .3);
         jumps.push({need:rk.need, rfd:rk.rfd || 0, cleared:false, river:true, holdS:+(rk.holdT || 0).toFixed(1)});
         popText("Splash!", gx, groundY() - 30, "#3D7DD8"); goat.squish = 1.2; goat.splash = 1; renderHud();
-        if(hearts <= 0) setTimeout(finish, 600);
       } else if(rk.x + rk.w < gx){
         rk.judged = true; score += 200;
         jumps.push({need:rk.need, rfd:rk.rfd || 0, cleared:true, river:true, holdS:+(rk.holdT || 0).toFixed(1)});
         popText(`Floated! ${(rk.holdT || 0).toFixed(1)} s`, gx + 30, groundY() - 60, "#2E8B57"); beep(880, .12); beep(1100, .12); renderHud();
-        if(jumps.length >= JUMPS) setTimeout(finish, 900);
       }
       return;
     }
@@ -334,16 +360,15 @@ function step(dt){
       rk.judged = true; rk.hit = true; hearts--; beep(180, .25);
       jumps.push({need:rk.need, rfd:rk.rfd || 0, cleared:false});
       popText("Bonk!", gx, groundY() - rk.h - 20, "#C8432B"); goat.squish = 1.2; renderHud();
-      if(hearts <= 0) setTimeout(finish, 600);
     } else if(rk.x + rk.w < gx - gw*0.28){
       rk.judged = true; const margin = goat.y > 0 ? 1 : 0;
-      const clear = Math.max(0, (goat.apex - rk.h)/MAXJ());
-      const perfect = clear < 0.12;
+      const perfect = goat.apex <= rk.apex*1.15; // just enough, not overpulling
       score += perfect ? 150 : 100; jumps.push({need:rk.need, rfd:rk.rfd || 0, cleared:true});
       popText(perfect ? "Perfect!" : "Nice!", gx + 30, groundY() - rk.h - 30, perfect ? "#C8932B" : "#2E8B57"); beep(perfect ? 990 : 760, .1); renderHud();
-      if(jumps.length >= JUMPS) setTimeout(finish, 900);
     }
   });
+  // The run ends once every obstacle is judged, cleared or not, or the hearts run out.
+  if(!ending && (hearts <= 0 || jumps.length >= JUMPS)){ ending = true; setTimeout(finish, 900); }
   // after a splash, the river slides by quickly so she's back on dry land
   rocks.forEach(rk => { if(rk.kind === "river" && rk.hit && rk.x + rk.w > gx - 10) rk.x -= speed*dt*3; });
   rocks = rocks.filter(rk => rk.x > -rk.w - 40);
@@ -360,21 +385,28 @@ function step(dt){
 }
 
 function finish(){
-  if(mode === "over") return;
-  mode = "over"; setCue(""); releaseWake();
+  if(mode !== "run") return;
+  const played = level, passed = hearts > 0, next = passed ? nextLevel() : null;
+  mode = "over"; setCue("");
   const cleared = jumps.filter(j => j.cleared).length;
   const rfds = jumps.filter(j => !j.river).map(j => j.rfd).filter(Boolean);
   const rivers = jumps.filter(j => j.river);
   const best = rfds.length ? Math.max(...rfds) : 0;
-  $("ov").hidden = false; $("setup").hidden = false; savePrefs();
-  $("ov-h").textContent = hearts > 0 ? "Summit!" : "Out of hearts";
-  $("ov-p").innerHTML = `Cleared <b>${cleared}</b> of ${jumps.length} rocks · score <b>${score}</b><br>Fastest pull: <b>${Math.round(best)} N/s</b>${rivers.length ? `<br>Rivers: <b>${rivers.filter(r => r.cleared).length}/${rivers.length}</b> floated · longest hold <b>${Math.max(...rivers.map(r => r.holdS || 0)).toFixed(1)} s</b>` : ""}`;
-  $("go").textContent = "Run again"; updateIntro();
-  if(EMBED) parent.postMessage({type:"result", game:"ridge-runner", date:new Date().toISOString(), live:liveForce, hand, difficulty, character, score, cleared, total:jumps.length,
+  $("ov").hidden = false; $("setup").hidden = !!next; savePrefs();
+  $("ov-h").textContent = next ? `${D().name} done!` : passed ? "Summit!" : "Out of hearts";
+  $("ov-p").innerHTML = `Cleared <b>${cleared}</b> of ${jumps.length} jumps · score <b>${score}</b><br>Fastest pull: <b>${Math.round(best)} N/s</b>${rivers.length ? `<br>Rivers: <b>${rivers.filter(r => r.cleared).length}/${rivers.length}</b> floated · longest hold <b>${Math.max(...rivers.map(r => r.holdS || 0)).toFixed(1)} s</b>` : ""}`;
+  if(EMBED) parent.postMessage({type:"result", game:"ridge-runner", date:new Date().toISOString(), live:liveForce, hand, difficulty:played, passed, character, score, cleared, total:jumps.length,
     bestRFD:Math.round(best), handBest:Math.round(BEST[hand] || 0), band:jumps.length ? +(cleared/jumps.length).toFixed(3) : 0,
     holdKg:+holdKg().toFixed(1), rivers:jumps.filter(j => j.river).map(j => ({cleared:j.cleared, holdS:j.holdS})),
     jumps:jumps.map(j => ({need:+j.need.toFixed(2), rfd:Math.round(j.rfd), cleared:j.cleared, river:!!j.river, holdS:j.holdS}))}, "*");
   beep(990, .25);
+  // Passed: rest, then the next level starts by itself. Otherwise try this level again.
+  if(next){
+    level = next; mode = "rest"; restEnd = performance.now() + REST*1000;
+    $("stop").hidden = false; $("go").textContent = `Start ${D().name} (${REST})`;
+  } else { releaseWake(); if(passed) level = difficulty; $("go").textContent = passed ? `Play ${D().name}` : `Try ${D().name} again`; }
+  syncSetup(); updateIntro();
+  if(next) $("ov-s").textContent = `Shake out. Next: ${D().name}, ${pct(D().lo)}–${pct(D().hi)}% of your best speed. Stop if your fingers hurt.`;
 }
 
 /* ---------- drawing ---------- */
