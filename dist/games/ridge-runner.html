@@ -132,15 +132,16 @@ const du = kg => UNIT === "lbs" ? kg*2.20462 : kg;
 //            still jump high without a hard pull
 //   hold     river hold target as a share of max pull;  river  seconds of hold
 //   zoom     how far the camera pulls back: the runner shrinks, so rocks tower more
+//   run      running speed for the runner's size;  gap: seconds between jumps
 //   gates    which obstacles (0-based) also have fire or spikes overhead;  win: how much
 //            faster than needed you can pull before you hit them (1.3 = 30% faster)
 //   steps    stepped rock formations;  look: obstacle shapes;  theme: scenery
 const DIFF = {
-  warmup1: {name:"Warm-up 1", lo:0.20, hi:0.35, scale:0.40, hold:0.20, river:1.5, zoom:1.00, look:["boulder"], theme:"meadow"},
-  warmup2: {name:"Warm-up 2", lo:0.30, hi:0.50, scale:0.55, hold:0.25, river:1.8, zoom:0.95, look:["logs","boulder"], theme:"forest"},
-  easy:    {name:"Easy",      lo:0.40, hi:0.65, scale:0.70, hold:0.30, river:2.0, zoom:0.89, look:["stack","logs"], steps:true, theme:"canyon"},
-  medium:  {name:"Medium",    lo:0.50, hi:0.85, scale:0.90, hold:0.40, river:2.4, zoom:0.82, look:["stack","spire"], steps:true, theme:"dusk", gates:{3:"fire", 6:"fire"}, win:1.40},
-  hard:    {name:"Hard",      lo:0.60, hi:1.00, scale:1.00, hold:0.50, river:3.0, zoom:0.75, look:["spire"], steps:true, theme:"volcano", gates:{1:"spikes", 3:"fire", 6:"spikes"}, win:1.30}
+  warmup1: {name:"Warm-up 1", lo:0.20, hi:0.35, scale:0.40, hold:0.20, river:1.5, zoom:1.00, run:1.00, gap:6.0, look:["boulder"], theme:"meadow"},
+  warmup2: {name:"Warm-up 2", lo:0.30, hi:0.50, scale:0.55, hold:0.25, river:1.8, zoom:0.95, run:1.12, gap:5.5, look:["logs","boulder"], theme:"forest"},
+  easy:    {name:"Easy",      lo:0.40, hi:0.65, scale:0.70, hold:0.30, river:2.0, zoom:0.89, run:1.27, gap:5.0, look:["stack","logs"], steps:true, theme:"canyon"},
+  medium:  {name:"Medium",    lo:0.50, hi:0.85, scale:0.90, hold:0.40, river:2.4, zoom:0.82, run:1.47, gap:4.4, look:["stack","spire"], steps:true, theme:"dusk", gates:{3:"fire", 6:"fire"}, win:1.40},
+  hard:    {name:"Hard",      lo:0.60, hi:1.00, scale:1.00, hold:0.50, river:3.0, zoom:0.75, run:1.72, gap:3.8, look:["spire"], steps:true, theme:"volcano", gates:{1:"spikes", 3:"fire", 6:"spikes"}, win:1.30}
 };
 const THEMES = {
   meadow:  {sky:["#EAF6FD","#FFF7FB"], hills:["#F0E8FA","#E3F3EE","#F8E6F0"], ground:"#5C7A5E", turf:"#6E8F6E", rock:["#A7B1B9","#8E9AA3","#5E6B75"], water:["#7EC8F0","#3D8FD0"], cloud:1},
@@ -156,7 +157,7 @@ let difficulty = "warmup1", level = "warmup1", character = "goat", bestSource = 
 const D = () => DIFF[level];
 const nextLevel = () => LEVELS[LEVELS.indexOf(level) + 1] || null;
 const pct = v => Math.round(v*100);
-const levelNote = d => `Rocks need ${pct(d.lo)}–${pct(d.hi)}% of your best pull speed. Rivers: hold ${pct(d.hold)}% of max for ${d.river} s.${d.gates ? " Fire and spikes: jump over the rock but stay under them, so pull just hard enough." : ""}`;
+const levelNote = d => `Rocks need ${pct(d.lo)}–${pct(d.hi)}% of your best pull speed, about every ${Math.round(d.gap)} s. Rivers: hold ${pct(d.hold)}% of max for ${d.river} s.${d.gates ? " Fire and spikes: jump over the rock but stay under them, so pull just hard enough." : ""}`;
 // River crossings: hold at least this much force to keep the umbrella open.
 // A share of max pull when known, otherwise of the practice-jump peak.
 const holdKg = () => MAXKG ? MAXKG*D().hold : calibPeak ? calibPeak*D().hold*1.25 : 12;
@@ -247,7 +248,6 @@ const bodyH = () => 76*sc();              // runner height, for squeezing under 
 const runnerW = () => W*0.09*D().zoom;
 const APEX_T = 0.58;                     // seconds to apex for the max jump (floaty, Mario-style)
 const grav = () => 2*MAXJ()/(APEX_T*APEX_T);
-const SPACING = 6;                       // seconds between rocks (rest between max-speed pulls)
 const JUMPS = 8;
 
 let mode = "intro"; // intro | calib | run | over
@@ -292,10 +292,10 @@ function resetGoat(){ goat = {y:0, vy:0, air:false, apex:0, steer:false, run:0, 
 function startCalib(){ $("setup").hidden = true; mode = "calib"; refBest = BEST[hand] || 900; calib = []; rocks = []; resetGoat(); speed = W*0.18; $("ov").hidden = true; setCue("Practice 1 of 3", "#15212A"); }
 function startRun(){
   $("setup").hidden = true;
-  mode = "run"; ending = false; rocks = []; jumps = []; hearts = nextHearts; nextHearts = 3; score = 0; spawned = 0; resetGoat(); speed = W*0.26*D().zoom;
+  mode = "run"; ending = false; rocks = []; jumps = []; hearts = nextHearts; nextHearts = 3; score = 0; spawned = 0; resetGoat(); speed = W*0.26*D().zoom*D().run;
   refBest = BEST[hand] || 900; zoomShown = D().zoom; $("lastr").textContent = "–"; $("meter").style.width = "0";
-  // The first rock reaches the runner one SPACING after the start, the same gap as between rocks.
-  spawnT = Math.max(0, SPACING - (W + 40 - goatX())/speed);
+  // The first rock reaches the runner one gap after the start, the same gap as between rocks.
+  spawnT = Math.max(0, D().gap - (W + 40 - goatX())/speed);
   $("ov").hidden = true; renderHud(); setCue(D().name, "#15212A"); setTimeout(() => setCue(""), 1800);
 }
 // Leave the climb and go back to the setup panel, on the level you chose to start from.
@@ -363,7 +363,7 @@ function step(dt){
   if(mode !== "run") return;
   // rocks
   spawnT -= dt;
-  if(spawnT <= 0 && spawned < JUMPS){ spawnRock(); spawnT = SPACING + (rocks[rocks.length - 1]?.kind === "river" ? riverS() + 1 : 0); }
+  if(spawnT <= 0 && spawned < JUMPS){ spawnRock(); spawnT = D().gap + (rocks[rocks.length - 1]?.kind === "river" ? riverS() + 1 : 0); }
   rocks.forEach(r => r.x -= speed*dt);
   const gx = goatX(), gw = runnerW();
   const r = nextRock();
