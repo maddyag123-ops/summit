@@ -444,7 +444,7 @@ function finish(){
   } else { releaseWake(); if(passed) level = difficulty; $("go").textContent = passed ? `Play ${D().name}` : `Try ${D().name} again`; }
   syncSetup(); updateIntro();
   if(next) $("ov-s").textContent = `Shake out. Next: ${D().name}, ${pct(D().lo)}–${pct(D().hi)}% of your best speed. Stop if your fingers hurt.`;
-  if(next) $("ov-p").innerHTML += `<br><b style="color:#FF9AA2">+1 ♥</b> You start with ${nextHearts} hearts.`;
+  if(next) $("ov-p").innerHTML += `<br><b style="color:#FF9AA2">+${nextHearts - hearts} ♥</b> You start with ${nextHearts} hearts.`;
 }
 
 /* ---------- drawing ---------- */
