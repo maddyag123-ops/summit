@@ -43,6 +43,7 @@ canvas{display:block;width:100%;height:100%}
 .chip b{color:var(--fg)}
 .meter{height:10px;border-radius:999px;background:var(--line);overflow:hidden;position:relative}
 .meter i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);width:0}
+.meter s{position:absolute;top:0;bottom:0;background:var(--gold);opacity:.45}
 .meter u{position:absolute;top:-3px;bottom:-3px;width:3px;background:var(--gold)}
 .small{font-size:12px;color:var(--muted);margin:0}
 .chars{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
@@ -84,7 +85,7 @@ canvas{display:block;width:100%;height:100%}
     <div class="row">
       <div style="flex:1;min-width:180px">
         <div class="row"><span class="label">Last pull speed</span><span class="small" id="rfdtxt">best –</span></div>
-        <div class="meter"><i id="meter"></i><u id="need" hidden></u></div>
+        <div class="meter"><i id="meter"></i><s id="band" hidden></s><u id="need" hidden></u></div>
       </div>
       <span class="chip">Load cell: <b id="srcchip">Simulated</b></span>
     </div>
@@ -130,12 +131,23 @@ const du = kg => UNIT === "lbs" ? kg*2.20462 : kg;
 //   scale    share of your best that gives a full-height jump, so gentle levels
 //            still jump high without a hard pull
 //   hold     river hold target as a share of max pull;  river  seconds of hold
+//   zoom     how far the camera pulls back: the runner shrinks, so rocks tower more
+//   gates    which obstacles (0-based) also have fire or spikes overhead;  win: how much
+//            faster than needed you can pull before you hit them (1.3 = 30% faster)
+//   steps    stepped rock formations;  look: obstacle shapes;  theme: scenery
 const DIFF = {
-  warmup1: {name:"Warm-up 1", lo:0.20, hi:0.35, scale:0.40, hold:0.20, river:1.5},
-  warmup2: {name:"Warm-up 2", lo:0.30, hi:0.50, scale:0.55, hold:0.25, river:1.8},
-  easy:    {name:"Easy",      lo:0.40, hi:0.65, scale:0.70, hold:0.30, river:2.0},
-  medium:  {name:"Medium",    lo:0.50, hi:0.85, scale:0.90, hold:0.40, river:2.4},
-  hard:    {name:"Hard",      lo:0.60, hi:1.00, scale:1.00, hold:0.50, river:3.0}
+  warmup1: {name:"Warm-up 1", lo:0.20, hi:0.35, scale:0.40, hold:0.20, river:1.5, zoom:1.00, look:["boulder"], theme:"meadow"},
+  warmup2: {name:"Warm-up 2", lo:0.30, hi:0.50, scale:0.55, hold:0.25, river:1.8, zoom:0.95, look:["logs","boulder"], theme:"forest"},
+  easy:    {name:"Easy",      lo:0.40, hi:0.65, scale:0.70, hold:0.30, river:2.0, zoom:0.89, look:["stack","logs"], steps:true, theme:"canyon"},
+  medium:  {name:"Medium",    lo:0.50, hi:0.85, scale:0.90, hold:0.40, river:2.4, zoom:0.82, look:["stack","spire"], steps:true, theme:"dusk", gates:{3:"fire", 6:"fire"}, win:1.40},
+  hard:    {name:"Hard",      lo:0.60, hi:1.00, scale:1.00, hold:0.50, river:3.0, zoom:0.75, look:["spire"], steps:true, theme:"volcano", gates:{1:"spikes", 3:"fire", 6:"spikes"}, win:1.30}
+};
+const THEMES = {
+  meadow:  {sky:["#EAF6FD","#FFF7FB"], hills:["#F0E8FA","#E3F3EE","#F8E6F0"], ground:"#5C7A5E", turf:"#6E8F6E", rock:["#A7B1B9","#8E9AA3","#5E6B75"], water:["#7EC8F0","#3D8FD0"], cloud:1},
+  forest:  {sky:["#DDF1EC","#F7FBEF"], hills:["#CFE6DC","#B7D8C4","#9CC7A8"], ground:"#4C6B4A", turf:"#5F8A58", rock:["#A9A79B","#8C8A7E","#5B5A50"], water:["#7ED0D8","#2F8F9F"], cloud:1},
+  canyon:  {sky:["#FDEBCF","#FFF6E6"], hills:["#F3CFA6","#E8B183","#D99566"], ground:"#A8683F", turf:"#C07F4F", rock:["#D98F5F","#BC7144","#7C4526"], water:["#7EC8E0","#3D8FB8"], cloud:.8},
+  dusk:    {sky:["#8E7CC3","#F7B79B"], hills:["#7C6BB0","#66589A","#51477F"], ground:"#3F3A5E", turf:"#5A5285", rock:["#8D88A8","#6E6890","#3B3656"], water:["#8FA8F0","#4A5FC0"], cloud:.55},
+  volcano: {sky:["#3A2436","#B5473A"], hills:["#5A2F3E","#472735","#351F2B"], ground:"#2B2027", turf:"#4A2F35", rock:["#6B5A63","#4B3D46","#1F171C"], water:["#FFC04D","#E2481F"], cloud:.25}
 };
 const LEVELS = Object.keys(DIFF);
 const REST = 20;                         // seconds of rest before the next level starts
@@ -144,7 +156,7 @@ let difficulty = "warmup1", level = "warmup1", character = "goat", bestSource = 
 const D = () => DIFF[level];
 const nextLevel = () => LEVELS[LEVELS.indexOf(level) + 1] || null;
 const pct = v => Math.round(v*100);
-const levelNote = d => `Rocks need ${pct(d.lo)}–${pct(d.hi)}% of your best pull speed. Rivers: hold ${pct(d.hold)}% of max for ${d.river} s.`;
+const levelNote = d => `Rocks need ${pct(d.lo)}–${pct(d.hi)}% of your best pull speed. Rivers: hold ${pct(d.hold)}% of max for ${d.river} s.${d.gates ? " Fire and spikes: jump over the rock but stay under them, so pull just hard enough." : ""}`;
 // River crossings: hold at least this much force to keep the umbrella open.
 // A share of max pull when known, otherwise of the practice-jump peak.
 const holdKg = () => MAXKG ? MAXKG*D().hold : calibPeak ? calibPeak*D().hold*1.25 : 12;
@@ -229,7 +241,10 @@ let W = 0, H = 0;
 function resize(){ const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2); W = r.width; H = r.height; cv.width = Math.round(W*d); cv.height = Math.round(H*d); cx.setTransform(d,0,0,d,0,0); }
 new ResizeObserver(resize).observe(cv); resize();
 const groundY = () => H*0.8, goatX = () => W*0.22;
-const MAXJ = () => H*0.44;               // apex for a pull at 110% of best
+const MAXJ = () => H*(0.44 + (1 - D().zoom)*0.2); // jumps rise a little higher as the camera pulls back
+const sc = () => Math.max(0.7, H/360)*D().zoom;   // runner size
+const bodyH = () => 76*sc();              // runner height, for squeezing under things
+const runnerW = () => W*0.09*D().zoom;
 const APEX_T = 0.58;                     // seconds to apex for the max jump (floaty, Mario-style)
 const grav = () => 2*MAXJ()/(APEX_T*APEX_T);
 const SPACING = 6;                       // seconds between rocks (rest between max-speed pulls)
@@ -239,9 +254,11 @@ let mode = "intro"; // intro | calib | run | over
 let goat = {y:0, vy:0, air:false, apex:0, steer:false, run:0, squish:0};
 let rocks = [], world = 0, speed = 0, spawnT = 0, hearts = 3, score = 0, jumps = [], calib = [], spawned = 0;
 let pops = [];
+let refBest = 900, nextHearts = 3; // refBest: best speed at the start of the run, so a new best mid-run can't move the rocks
+let zoomShown = 1;                 // eases towards the level's zoom between levels
 let ending = false, restEnd = 0; // ending: last obstacle judged, finish() is on its way
 
-function apexFor(rfd){ const best = BEST[hand] || 900; return Math.min(1.25, rfd/best/D().scale/1.1)*MAXJ(); }
+function apexFor(rfd){ return Math.min(1.25, rfd/refBest/D().scale/1.1)*MAXJ(); }
 function startJump(){
   if(mode !== "run" && mode !== "calib") return;
   if(goat.air) return;
@@ -254,7 +271,7 @@ function steerJump(est){
 }
 function landRFD(rfd){
   goat.steer = false;
-  const best = BEST[hand];
+  const best = mode === "run" ? refBest : BEST[hand];
   $("lastr").textContent = `${Math.round(rfd)} N/s`;
   $("meter").style.width = Math.min(100, best ? rfd/best/1.25*100 : 60) + "%";
   if(mode === "calib"){
@@ -272,16 +289,17 @@ function landRFD(rfd){
 function nextRock(){ return rocks.find(r => !r.judged && r.x + r.w > goatX() - 30); }
 
 function resetGoat(){ goat = {y:0, vy:0, air:false, apex:0, steer:false, run:0, squish:0}; }
-function startCalib(){ $("setup").hidden = true; mode = "calib"; calib = []; rocks = []; resetGoat(); speed = W*0.18; $("ov").hidden = true; setCue("Practice 1 of 3", "#15212A"); }
+function startCalib(){ $("setup").hidden = true; mode = "calib"; refBest = BEST[hand] || 900; calib = []; rocks = []; resetGoat(); speed = W*0.18; $("ov").hidden = true; setCue("Practice 1 of 3", "#15212A"); }
 function startRun(){
   $("setup").hidden = true;
-  mode = "run"; ending = false; rocks = []; jumps = []; hearts = 3; score = 0; spawned = 0; resetGoat(); speed = W*0.26;
+  mode = "run"; ending = false; rocks = []; jumps = []; hearts = nextHearts; nextHearts = 3; score = 0; spawned = 0; resetGoat(); speed = W*0.26*D().zoom;
+  refBest = BEST[hand] || 900; zoomShown = D().zoom; $("lastr").textContent = "–"; $("meter").style.width = "0";
   // The first rock reaches the runner one SPACING after the start, the same gap as between rocks.
   spawnT = Math.max(0, SPACING - (W + 40 - goatX())/speed);
   $("ov").hidden = true; renderHud(); setCue(D().name, "#15212A"); setTimeout(() => setCue(""), 1800);
 }
 // Leave the climb and go back to the setup panel, on the level you chose to start from.
-$("stop").onclick = () => { mode = "over"; releaseWake(); level = difficulty; $("setup").hidden = false; $("stop").hidden = true; $("go").textContent = `Play ${D().name}`; syncSetup(); updateIntro(); };
+$("stop").onclick = () => { mode = "over"; nextHearts = 3; releaseWake(); level = difficulty; $("setup").hidden = false; $("stop").hidden = true; $("go").textContent = `Play ${D().name}`; syncSetup(); updateIntro(); };
 $("go").onclick = () => { $("stop").hidden = true; ensureAudio(); requestWake(); BEST[hand] ? startRun() : startCalib(); };
 
 const RIVER_AT = [2, 5]; // which obstacles are rivers (0-based)
@@ -294,21 +312,34 @@ function spawnRock(){
   // Rocks step up across the run, from D().lo to D().hi of best pull speed.
   const f = D().lo + (D().hi - D().lo)*(spawned/(JUMPS - 1)) + (Math.random() - 0.5)*0.06*D().scale;
   const need = Math.min(1, Math.max(D().lo, f));
-  // Height a pull at exactly `need` can clear: the runner must stay above the rock for
-  // as long as it takes to pass (plus a little slack), so low hops get lower rocks.
-  const w = Math.max(26, W*0.05), apex = apexFor(need*(BEST[hand] || 900));
-  const pass = (w + W*0.09*0.56)/speed + 0.14;
-  const h = Math.max(MAXJ()*0.08, Math.min(apex*0.78, apex - grav()*(pass/2)**2/2));
-  const size = need/D().scale, kind = size > 0.8 ? "tall" : size > 0.65 ? "stack" : "rock";
-  rocks.push({x:W + 40, w, h, need, apex, kind, judged:false, seed:Math.random()});
+  const z = D().zoom, gate = D().gates?.[spawned] || null;
+  // Gates sit in the middle of the range, so pulling too hard is possible.
+  const need2 = gate ? D().scale*(0.55 + Math.random()*0.12) : need;
+  const w = Math.max(26, W*0.05)*z, apex = apexFor(need2*refBest);
+  // Height a pull at exactly the needed speed can clear at a distance `half` from the
+  // middle of the jump: the runner must stay above the rock for as long as it takes to
+  // pass (plus a little slack), so low hops get lower rocks.
+  const clearAt = half => apex - grav()*((half + runnerW()*0.28)/speed + 0.07)**2/2;
+  const h = Math.max(MAXJ()*0.08, Math.min(apex*0.82, clearAt(w/2)));
+  const parts = [{dx:0, w, h}];
+  // Steps either side, kept low enough that the same jump clears them too.
+  if(D().steps && !gate){
+    const sw = w*0.6, sh = Math.min(h*0.6, clearAt(w/2 + sw) - MAXJ()*0.02);
+    if(sh > MAXJ()*0.07){ parts[0].dx = sw; parts.unshift({dx:0, w:sw, h:sh*0.9}); parts.push({dx:sw + w, w:sw, h:sh}); }
+  }
+  const full = parts.reduce((a, q) => a + q.w, 0);
+  const look = D().look[spawned % D().look.length];
+  rocks.push({x:W + 40, w:full, h, need:need2, apex, parts, look, kind:"rock", judged:false, seed:Math.random(),
+    ...(gate ? {gate, max:need2*D().win, top:apexFor(need2*D().win*refBest)} : {})});
   spawned++;
 }
 function setCue(t, c){ const el = $("cue"); el.textContent = t; el.style.color = c || "#15212A"; }
 function popText(t, x, y, c){ pops.push({t, x, y, c, life:1}); }
-function renderHud(){ $("hearts").textContent = "♥".repeat(hearts) + "♡".repeat(3 - hearts); $("score").textContent = score; $("jumpn").textContent = jumps.length; $("jumpt").textContent = JUMPS; $("lvl").textContent = D().name; }
+function renderHud(){ $("hearts").textContent = hearts > 4 ? `♥×${hearts}` : "♥".repeat(Math.max(0, hearts)) + "♡".repeat(Math.max(0, 3 - hearts)); $("score").textContent = score; $("jumpn").textContent = jumps.length; $("jumpt").textContent = JUMPS; $("lvl").textContent = D().name; }
 
 function step(dt){
   simStep(dt);
+  zoomShown += (D().zoom - zoomShown)*Math.min(1, dt*1.5);
   if(mode === "rest"){
     goat.run += dt*4; const left = Math.ceil((restEnd - performance.now())/1000);
     if(left <= 0) $("go").click(); else $("go").textContent = `Start ${D().name} (${left})`;
@@ -317,7 +348,7 @@ function step(dt){
   if(mode === "intro" || mode === "over"){ goat.run += dt*4; return; }
   world += speed*dt; goat.run += dt*speed/(W*0.03);
   // goat physics
-  const riv = mode === "run" ? rocks.find(r => r.kind === "river" && !r.judged && r.x < goatX() + W*0.45) : null;
+  const riv = mode === "run" ? rocks.find(r => r.kind === "river" && !r.judged && r.x < goatX() + W*0.45*D().zoom) : null;
   goat.glide = !!(goat.air && riv && !goat.steer && curForce >= holdKg());
   if(riv && goat.air && !goat.steer && riv.x < goatX()){ riv.overT = (riv.overT || 0) + dt; if(curForce >= holdKg()) riv.holdT = (riv.holdT || 0) + dt; riv.forceSum = (riv.forceSum || 0) + curForce*dt; }
   if(goat.air){
@@ -334,10 +365,12 @@ function step(dt){
   spawnT -= dt;
   if(spawnT <= 0 && spawned < JUMPS){ spawnRock(); spawnT = SPACING + (rocks[rocks.length - 1]?.kind === "river" ? riverS() + 1 : 0); }
   rocks.forEach(r => r.x -= speed*dt);
-  const gx = goatX(), gw = W*0.09;
+  const gx = goatX(), gw = runnerW();
   const r = nextRock();
   // cue when the rock is about to reach the jump zone
-  if(r && !goat.air){ const lead = (r.x - gx)/speed; setCue(lead < 0.8 && lead > 0.15 ? (r.kind === "river" ? "PULL & HOLD!" : "PULL!") : "", "#C8432B"); }
+  if(r && !goat.air){ const lead = (r.x - gx)/speed; 
+    const soon = lead < 0.8 && lead > 0.15;
+    setCue(soon ? (r.kind === "river" ? "PULL & HOLD!" : r.gate ? "JUST RIGHT!" : "PULL!") : r.gate && lead < 2.4 && lead > 0.8 ? "Not too hard…" : "", r.gate ? "#A8650A" : "#C8432B"); }
   else if(goat.air && riv && !goat.steer) setCue(goat.glide ? "HOLD IT!" : "PULL HARDER!", goat.glide ? "#2E8B57" : "#C8432B");
   else if(goat.air) setCue("");
   rocks.forEach(rk => {
@@ -355,16 +388,18 @@ function step(dt){
       }
       return;
     }
-    const over = gx + gw*0.28 > rk.x && gx - gw*0.28 < rk.x + rk.w;
-    if(over && goat.y < rk.h){
-      rk.judged = true; rk.hit = true; hearts--; beep(180, .25);
-      jumps.push({need:rk.need, rfd:rk.rfd || 0, cleared:false});
-      popText("Bonk!", gx, groundY() - rk.h - 20, "#C8432B"); goat.squish = 1.2; renderHud();
+    const over = q => gx + gw*0.28 > rk.x + q.dx && gx - gw*0.28 < rk.x + q.dx + q.w;
+    const low = rk.parts.some(q => over(q) && goat.y < q.h), high = rk.gate && over(rk.parts[0]) && goat.y > rk.top*1.01;
+    if(low || high){
+      rk.judged = true; rk.hit = true; hearts--; beep(high ? 240 : 180, .25);
+      jumps.push({need:rk.need, max:rk.max, gate:rk.gate, rfd:rk.rfd || 0, cleared:false, miss:high ? "high" : "low"});
+      popText(high ? "Too high!" : rk.gate ? "Too low!" : "Bonk!", gx + 20, groundY() - Math.max(goat.y, rk.h) - 20, "#C8432B"); goat.squish = 1.2; renderHud();
+      if(high){ goat.vy = Math.min(goat.vy, 0); goat.steer = false; }
     } else if(rk.x + rk.w < gx - gw*0.28){
       rk.judged = true; const margin = goat.y > 0 ? 1 : 0;
       const perfect = goat.apex <= rk.apex*1.15; // just enough, not overpulling
-      score += perfect ? 150 : 100; jumps.push({need:rk.need, rfd:rk.rfd || 0, cleared:true});
-      popText(perfect ? "Perfect!" : "Nice!", gx + 30, groundY() - rk.h - 30, perfect ? "#C8932B" : "#2E8B57"); beep(perfect ? 990 : 760, .1); renderHud();
+      score += rk.gate ? 250 : perfect ? 150 : 100; jumps.push({need:rk.need, max:rk.max, gate:rk.gate, rfd:rk.rfd || 0, cleared:true});
+      popText(rk.gate ? "Threaded it!" : perfect ? "Perfect!" : "Nice!", gx + 30, groundY() - rk.h - 30, perfect ? "#C8932B" : "#2E8B57"); beep(perfect ? 990 : 760, .1); renderHud();
     }
   });
   // The run ends once every obstacle is judged, cleared or not, or the hearts run out.
@@ -373,7 +408,9 @@ function step(dt){
   rocks.forEach(rk => { if(rk.kind === "river" && rk.hit && rk.x + rk.w > gx - 10) rk.x -= speed*dt*3; });
   rocks = rocks.filter(rk => rk.x > -rk.w - 40);
   // show the needed speed for the next rock on the meter
-  const nx = nextRock(), nd = $("need");
+  const nx = nextRock(), nd = $("need"), bd = $("band");
+  bd.hidden = !nx?.gate;
+  if(nx?.gate){ bd.style.left = nx.need/1.25*100 + "%"; bd.style.width = (nx.max - nx.need)/1.25*100 + "%"; }
   if(nx && nx.kind === "river"){
     const tgt = holdKg(), scale = tgt*2;
     $("meter").style.width = Math.min(100, curForce/scale*100) + "%"; nd.hidden = false; nd.style.left = "50%";
@@ -398,15 +435,16 @@ function finish(){
   if(EMBED) parent.postMessage({type:"result", game:"ridge-runner", date:new Date().toISOString(), live:liveForce, hand, difficulty:played, passed, character, score, cleared, total:jumps.length,
     bestRFD:Math.round(best), handBest:Math.round(BEST[hand] || 0), band:jumps.length ? +(cleared/jumps.length).toFixed(3) : 0,
     holdKg:+holdKg().toFixed(1), rivers:jumps.filter(j => j.river).map(j => ({cleared:j.cleared, holdS:j.holdS})),
-    jumps:jumps.map(j => ({need:+j.need.toFixed(2), rfd:Math.round(j.rfd), cleared:j.cleared, river:!!j.river, holdS:j.holdS}))}, "*");
+    jumps:jumps.map(j => ({need:+j.need.toFixed(2), rfd:Math.round(j.rfd), cleared:j.cleared, river:!!j.river, holdS:j.holdS, ...(j.gate ? {gate:j.gate, max:+j.max.toFixed(2)} : {}), ...(j.miss ? {miss:j.miss} : {})}))}, "*");
   beep(990, .25);
   // Passed: rest, then the next level starts by itself. Otherwise try this level again.
   if(next){
-    level = next; mode = "rest"; restEnd = performance.now() + REST*1000;
+    nextHearts = Math.min(7, Math.max(3, hearts + 1)); level = next; mode = "rest"; restEnd = performance.now() + REST*1000;
     $("stop").hidden = false; $("go").textContent = `Start ${D().name} (${REST})`;
   } else { releaseWake(); if(passed) level = difficulty; $("go").textContent = passed ? `Play ${D().name}` : `Try ${D().name} again`; }
   syncSetup(); updateIntro();
   if(next) $("ov-s").textContent = `Shake out. Next: ${D().name}, ${pct(D().lo)}–${pct(D().hi)}% of your best speed. Stop if your fingers hurt.`;
+  if(next) $("ov-p").innerHTML += `<br><b style="color:#FF9AA2">+1 ♥</b> You start with ${nextHearts} hearts.`;
 }
 
 /* ---------- drawing ---------- */
@@ -422,34 +460,72 @@ function drawRiver(r){
   // banks
   cx.fillStyle = "#8C6E4E"; cx.fillRect(x - 6, gy, 10, H - gy); cx.fillRect(x + w - 4, gy, 10, H - gy);
   // water with moving ripples and lily pads
-  const wg = cx.createLinearGradient(0, gy, 0, H); wg.addColorStop(0, "#7EC8F0"); wg.addColorStop(1, "#3D8FD0");
+  const wg = cx.createLinearGradient(0, gy, 0, H); wg.addColorStop(0, TH().water[0]); wg.addColorStop(1, TH().water[1]);
   cx.fillStyle = wg; cx.fillRect(x + 4, gy + 4, w - 8, H - gy);
   cx.strokeStyle = "rgba(255,255,255,.55)"; cx.lineWidth = 2;
   for(let k = 0; k < Math.floor(w/28); k++){ const rx = x + 14 + k*28 + Math.sin(world*0.02 + k)*4, ry = gy + 14 + (k % 3)*10;
     cx.beginPath(); cx.moveTo(rx - 7, ry); cx.quadraticCurveTo(rx, ry - 4, rx + 7, ry); cx.stroke(); }
-  cx.fillStyle = "#5BAE6A"; [[0.25, 22], [0.6, 30], [0.85, 16]].forEach(([f, dy]) => { cx.beginPath(); cx.arc(x + w*f, gy + dy, 7, 0.3, Math.PI*2 - 0.3); cx.lineTo(x + w*f, gy + dy); cx.fill(); });
+  if(D().theme !== "volcano") cx.fillStyle = "#5BAE6A"; else cx.fillStyle = "#5A2A22"; [[0.25, 22], [0.6, 30], [0.85, 16]].forEach(([f, dy]) => { cx.beginPath(); cx.arc(x + w*f, gy + dy, 7, 0.3, Math.PI*2 - 0.3); cx.lineTo(x + w*f, gy + dy); cx.fill(); });
   if(r.hit){ cx.fillStyle = "rgba(255,255,255,.8)"; for(let i = 0; i < 6; i++){ cx.beginPath(); cx.arc(goatX() + Math.cos(i)*16, gy - 4 - Math.abs(Math.sin(i*1.7))*12*(goat.splash || 0), 3, 0, 7); cx.fill(); } }
+  cx.restore();
+}
+const TH = () => THEMES[D().theme];
+// One block of an obstacle. Every shape fills its box to the top, so what you see is what you hit.
+function drawBlock(look, x, gy, w, h, seed){
+  const [light, dark, line] = TH().rock;
+  cx.save(); cx.strokeStyle = line; cx.lineWidth = 2; cx.lineJoin = "round";
+  if(look === "boulder"){
+    cx.fillStyle = light; cx.beginPath(); cx.moveTo(x - w*0.04, gy); cx.quadraticCurveTo(x - w*0.05, gy - h, x + w*0.32, gy - h); cx.quadraticCurveTo(x + w*0.85, gy - h*1.04, x + w, gy - h*0.55); cx.lineTo(x + w*1.04, gy); cx.closePath(); cx.fill(); cx.stroke();
+    cx.fillStyle = "rgba(255,255,255,.35)"; cx.beginPath(); cx.ellipse(x + w*0.35, gy - h*0.78, w*0.15, h*0.08, -0.4, 0, 7); cx.fill();
+  } else if(look === "logs"){
+    const n = Math.max(1, Math.round(h/16)), bh = h/n;
+    for(let i = 0; i < n; i++){
+      const by = gy - bh*(i + 1), off = i % 2 ? 2 : -2;
+      cx.fillStyle = i % 2 ? "#A9764A" : "#94643C"; cx.strokeStyle = "#5C3B22"; cx.beginPath(); cx.roundRect(x + off, by, w, bh, bh/2); cx.fill(); cx.stroke();
+      cx.fillStyle = "#E6C79C"; cx.beginPath(); cx.arc(x + off + bh/2, by + bh/2, bh*0.34, 0, 7); cx.fill(); cx.lineWidth = 1; cx.beginPath(); cx.arc(x + off + bh/2, by + bh/2, bh*0.17, 0, 7); cx.stroke(); cx.lineWidth = 2;
+    }
+  } else if(look === "stack"){
+    const n = Math.max(1, Math.round(h/26)), bh = h/n;
+    for(let i = 0; i < n; i++){
+      const bw = w*(1 - 0.07*(i % 3)), bx = x + (w - bw)/2 + ((seed*10 + i) % 2 < 1 ? 1.5 : -1.5);
+      cx.fillStyle = i % 2 ? light : dark; cx.beginPath(); cx.roundRect(bx, gy - bh*(i + 1), bw, bh + 1, Math.min(9, bh*0.4)); cx.fill(); cx.stroke();
+    }
+  } else { // spire: jagged, two-tone
+    cx.fillStyle = dark; cx.beginPath(); cx.moveTo(x - w*0.06, gy); cx.lineTo(x + w*0.02, gy - h*0.45); cx.lineTo(x + w*0.14, gy - h*0.55); cx.lineTo(x + w*0.2, gy - h*0.94); cx.lineTo(x + w*0.5, gy - h); cx.lineTo(x + w*0.8, gy - h*0.92); cx.lineTo(x + w*0.88, gy - h*0.6); cx.lineTo(x + w, gy - h*0.4); cx.lineTo(x + w*1.06, gy); cx.closePath(); cx.fill(); cx.stroke();
+    cx.fillStyle = light; cx.beginPath(); cx.moveTo(x + w*0.24, gy - h*0.9); cx.lineTo(x + w*0.5, gy - h*0.97); cx.lineTo(x + w*0.42, gy - h*0.35); cx.lineTo(x + w*0.16, gy - h*0.1); cx.closePath(); cx.fill();
+  }
+  cx.restore();
+}
+// The danger above a gate. Its lowest point is exactly where the runner's head would touch.
+function drawGate(r){
+  const gy = groundY(), q = r.parts[0], mid = r.x + q.dx + q.w/2, y = gy - r.top - bodyH(), w = q.w*1.25, t = performance.now()/1000;
+  cx.save();
+  if(r.gate === "spikes"){
+    const base = Math.max(6, y - 24*sc()), [light, dark, line] = TH().rock;
+    cx.fillStyle = dark; cx.strokeStyle = line; cx.lineWidth = 2; cx.beginPath(); cx.moveTo(mid - w*0.75, -4); cx.lineTo(mid + w*0.75, -4); cx.lineTo(mid + w/2, base); cx.lineTo(mid - w/2, base); cx.closePath(); cx.fill(); cx.stroke();
+    const n = 4, sw = w/n;
+    for(let i = 0; i < n; i++){ const sx = mid - w/2 + sw*i; cx.fillStyle = "#F1E9E4"; cx.beginPath(); cx.moveTo(sx, base); cx.lineTo(sx + sw, base); cx.lineTo(sx + sw/2, y); cx.closePath(); cx.fill(); cx.stroke();
+      cx.fillStyle = "#E8505B"; cx.beginPath(); cx.moveTo(sx + sw*0.34, y - (y - base)*0.32); cx.lineTo(sx + sw*0.66, y - (y - base)*0.32); cx.lineTo(sx + sw/2, y); cx.closePath(); cx.fill(); }
+  } else {
+    const R0 = Math.max(9, w*0.36), cy = y - R0;
+    cx.shadowColor = "#FF7A1A"; cx.shadowBlur = 16;
+    [["#F0501E", 1, 2.5], ["#FF9A2E", 0.74, 1.9], ["#FFE27A", 0.44, 1.35]].forEach(([c, k, tall], i) => {
+      const rr = R0*k, lick = Math.sin(t*9 + i*2 + r.seed*6)*rr*0.25;
+      cx.fillStyle = c; cx.beginPath(); cx.arc(mid, cy + (R0 - rr)*0.6, rr, 0, Math.PI);
+      cx.quadraticCurveTo(mid - rr*1.05, cy - rr*0.9, mid + lick, cy - rr*tall); cx.quadraticCurveTo(mid + rr*1.05, cy - rr*0.9, mid + rr, cy + (R0 - rr)*0.6); cx.closePath(); cx.fill(); cx.shadowBlur = 0; });
+    cx.fillStyle = "#3B1A10"; [-1, 1].forEach(k => { cx.beginPath(); cx.ellipse(mid + k*R0*0.26, cy + R0*0.1, R0*0.09, R0*0.14, 0, 0, 7); cx.fill(); });
+  }
   cx.restore();
 }
 function drawRock(r){
   if(r.kind === "river") return drawRiver(r);
-  const gy = groundY(), x = r.x, w = r.w, h = r.h;
-  cx.save();
-  if(r.kind === "rock"){
-    cx.fillStyle = "#9AA5AE"; cx.strokeStyle = "#5E6B75"; cx.lineWidth = 2;
-    cx.beginPath(); cx.moveTo(x, gy); cx.quadraticCurveTo(x - w*0.05, gy - h*0.7, x + w*0.3, gy - h); cx.quadraticCurveTo(x + w*0.75, gy - h*1.05, x + w, gy - h*0.5); cx.lineTo(x + w*1.05, gy); cx.closePath(); cx.fill(); cx.stroke();
-    cx.fillStyle = "rgba(255,255,255,.35)"; cx.beginPath(); cx.ellipse(x + w*0.35, gy - h*0.8, w*0.15, h*0.08, -0.4, 0, 7); cx.fill();
-  } else {
-    // stacked boulders, taller for harder rocks
-    const n = r.kind === "tall" ? 3 : 2, bh = h/n;
-    for(let i = 0; i < n; i++){
-      const bw = w*(1 - i*0.12), bx = x + (w - bw)/2 + (i % 2 ? 3 : -3), by = gy - bh*(i + 1);
-      cx.fillStyle = i % 2 ? "#A7B1B9" : "#8E9AA3"; cx.strokeStyle = "#5E6B75"; cx.lineWidth = 2;
-      cx.beginPath(); cx.roundRect ? cx.roundRect(bx, by, bw, bh + 2, Math.min(14, bh*0.45)) : cx.rect(bx, by, bw, bh + 2); cx.fill(); cx.stroke();
-    }
-    if(r.kind === "tall"){ cx.fillStyle = "#E85D75"; cx.beginPath(); cx.moveTo(x + w/2, gy - h - 2); cx.lineTo(x + w/2, gy - h - 22); cx.stroke(); cx.beginPath(); cx.moveTo(x + w/2, gy - h - 22); cx.lineTo(x + w/2 + 14, gy - h - 17); cx.lineTo(x + w/2, gy - h - 12); cx.fill(); }
+  const gy = groundY();
+  r.parts.forEach((q, i) => drawBlock(r.look, r.x + q.dx, gy, q.w, q.h, r.seed + i*0.3));
+  if(r.gate) drawGate(r);
+  else if(r.need/D().scale > 0.85){ // a flag on the biggest ones
+    const q = r.parts[r.parts.length > 1 ? 1 : 0], fx = r.x + q.dx + q.w/2, fy = gy - q.h;
+    cx.save(); cx.strokeStyle = TH().rock[2]; cx.lineWidth = 2; cx.beginPath(); cx.moveTo(fx, fy); cx.lineTo(fx, fy - 20); cx.stroke(); cx.fillStyle = "#E85D75"; cx.beginPath(); cx.moveTo(fx, fy - 20); cx.lineTo(fx + 13, fy - 15); cx.lineTo(fx, fy - 10); cx.fill(); cx.restore();
   }
-  cx.restore();
 }
 // A small, round, fluffy goat with a red scarf.
 function drawUmbrella(x, y, s, open){
@@ -675,30 +751,30 @@ function drawPreviews(t){
 }
 
 function draw(){
-  const g = cx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, "#EAF6FD"); g.addColorStop(1, "#FFF7FB");
+  const g = cx.createLinearGradient(0, 0, 0, H); const T = TH(); g.addColorStop(0, T.sky[0]); g.addColorStop(1, T.sky[1]);
   cx.fillStyle = g; cx.fillRect(0, 0, W, H);
-  cx.save(); cx.fillStyle = "#FFFFFF"; cx.shadowColor = "rgba(120,150,190,.25)"; cx.shadowBlur = 10;
+  cx.save(); cx.globalAlpha = T.cloud; cx.fillStyle = "#FFFFFF"; cx.shadowColor = "rgba(120,150,190,.25)"; cx.shadowBlur = 10;
   clouds.forEach(c => { const x = ((c.x*W*1.4 - world*0.08*c.s) % (W*1.4) + W*1.4) % (W*1.4) - W*0.2, y = c.y*H, r = 15*c.s*H/300;
     cx.beginPath(); cx.arc(x, y, r, 0, 7); cx.arc(x + r*1.1, y - r*.4, r*1.2, 0, 7); cx.arc(x + r*2.2, y, r*.9, 0, 7); cx.fill(); });
   cx.restore();
-  ridge(world*0.15, 0.6, 0.3, 2.2, "#F0E8FA", 1);
-  ridge(world*0.35, 0.72, 0.22, 3, "#E3F3EE", 4);
-  ridge(world*0.6, 0.82, 0.12, 4.5, "#F8E6F0", 7);
+  ridge(world*0.15, 0.6, 0.3, 2.2/zoomShown, T.hills[0], 1);
+  ridge(world*0.35, 0.72, 0.22, 3/zoomShown, T.hills[1], 4);
+  ridge(world*0.6, 0.82, 0.12, 4.5/zoomShown, T.hills[2], 7);
   // ground with grass tufts and wildflowers
   const gy = groundY();
-  cx.fillStyle = "#5C7A5E"; cx.fillRect(0, gy, W, H - gy);
-  cx.fillStyle = "#6E8F6E"; cx.fillRect(0, gy, W, 6);
+  cx.fillStyle = T.ground; cx.fillRect(0, gy, W, H - gy);
+  cx.fillStyle = T.turf; cx.fillRect(0, gy, W, 6);
   for(let k = 0; k < 18; k++){ const x = ((k*83.7 - world) % (W + 40) + W + 40) % (W + 40) - 20, y = gy + 10 + (k % 4)*H*0.03;
     cx.strokeStyle = "rgba(255,255,255,.18)"; cx.lineWidth = 1.5; cx.beginPath(); cx.moveTo(x - 5, y); cx.lineTo(x, y - 6); cx.lineTo(x + 5, y); cx.stroke();
     if(k % 3 === 0){ cx.fillStyle = ["#F7D354","#F49AC1","#FFFFFF"][k % 9 / 3 | 0]; cx.beginPath(); cx.arc(x + 9, y - 3, 2.4, 0, 7); cx.fill(); } }
   // jump zone hint
-  if(mode === "run"){ cx.fillStyle = "rgba(53,179,189,.16)"; cx.fillRect(goatX() + W*0.05, gy, W*0.25, 5); }
+  if(mode === "run"){ const T1 = D().zoom; cx.fillStyle = "rgba(53,179,189,.16)"; cx.fillRect(goatX() + W*0.05*T1, gy, W*0.25*T1, 5); }
   rocks.forEach(drawRock);
-  const sc = Math.max(0.7, H/360);
+  const sc = Math.max(0.7, H/360)*zoomShown;
   // shadow
   cx.fillStyle = "rgba(0,0,0,.18)"; const shw = 30*sc*Math.max(0.4, 1 - goat.y/MAXJ()*0.6);
   cx.beginPath(); cx.ellipse(goatX() + 4*sc, gy + 3, shw, 5*sc, 0, 0, 7); cx.fill();
-  if(goat.glide || (goat.air && rocks.some(r => r.kind === "river" && !r.judged && r.x < goatX() + W*0.45))) drawUmbrella(goatX() + 22*sc, gy - goat.y - 84*sc, sc, goat.glide);
+  if(goat.glide || (goat.air && rocks.some(r => r.kind === "river" && !r.judged && r.x < goatX() + W*0.45*D().zoom))) drawUmbrella(goatX() + 22*sc, gy - goat.y - 84*sc, sc, goat.glide);
   drawRunner(goatX(), gy - goat.y - 2*sc + (goat.air ? 0 : Math.abs(Math.sin(goat.run))*-2*sc), sc, goat.run, goat.air, goat.squish, goat.vy);
   // floating texts
   pops.forEach(p => { cx.globalAlpha = Math.max(0, p.life); cx.fillStyle = p.c; cx.font = `800 ${Math.round(20*sc)}px 'Big Shoulders Display', sans-serif`; cx.textAlign = "center"; cx.fillText(p.t, p.x, p.y - (1 - p.life)*30); cx.globalAlpha = 1; });
@@ -714,7 +790,7 @@ function releaseWake(){ try{ wake?.release(); }catch(e){} wake = null; }
 /* ---------- loop ---------- */
 let last = performance.now();
 function frame(now){
-  const dt = Math.min(0.033, (now - last)/1000); last = now;
+  const dt = Math.max(0, Math.min(0.033, (now - last)/1000)); last = now;
   step(dt);
   pops.forEach(p => p.life -= dt*1.1); pops = pops.filter(p => p.life > 0);
   if(W > 0) draw();
