@@ -5,8 +5,9 @@ import { supabase } from './supabase';
 import { exportAllAthletes } from './exportData';
 import { TindeqCapture } from './tindeq';
 import { GamesView } from './GamesView';
-import { dayLoad, withLoad, shiftDay, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText } from './stats';
-import { LiveSessionScreen, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions, readActiveLiveSession, clearActiveLiveSession, isIdle, finishSession, summarizeLiveSession, AUTOSAVED_KEY, IDLE_AUTOSAVE_MIN } from './LiveSession';
+import { dayLoad, withLoad, shiftDay, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText, activeInjuries, withInjuries } from './stats';
+import { PullingInjuries } from './safety';
+import { LiveSessionScreen, setLiveOwner, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions, readActiveLiveSession, clearActiveLiveSession, isIdle, finishSession, summarizeLiveSession, AUTOSAVED_KEY, IDLE_AUTOSAVE_MIN } from './LiveSession';
 
 // ─── Supabase Storage Layer ───
 async function dbGet(table, userId, fallback) {
@@ -294,7 +295,7 @@ const WELLNESS_ITEMS = [
 
 // ─── Defaults ───
 const emptyDay = () => ({ sleepQuality: "", sleepDuration: "", soreness: "", fingerSoreness: "", stress: "", motivation: "", conditions: "", hrv: "", markerType: "Tindeq", tindeqGripType: "Half Crimp", tindeqIntensity: "Try Hard", gripL: "", gripR: "", tindeqHC50L: "", tindeqHC50R: "", tindeqHCTHL: "", tindeqHCTHR: "", tindeqOH50L: "", tindeqOH50R: "", tindeqOHTHL: "", tindeqOHTHR: "", sessions: [], notes: "" });
-const emptySession = () => ({ sessionType: "", sessionDuration: "", sessionRPE: "", notes: "", outdoor: false });
+const emptySession = () => ({ sessionType: "", sessionDuration: "", sessionRPE: "", notes: "", journal: "", outdoor: false });
 const emptyClimb = () => ({ route: "", type: "", gradeSport: "", gradeBoulder: "", styles: [], sendType: "", wallAngle: "", rpe: "", attempts: "", moves: "", sent: false, isProject: false, instrument: "Tindeq", tindeqGripType: "Half Crimp", tindeqIntensity: "Try Hard", postHC50L: "", postHC50R: "", postHCTHL: "", postHCTHR: "", postOH50L: "", postOH50R: "", postOHTHL: "", postOHTHR: "", postRFDL: "", postRFDR: "", postGripL: "", postGripR: "", notes: "" });
 const emptyAssess = () => ({ date: "", bodyweight: "", maxHang: "", weightedPullup: "", tindeqGripType: "Half Crimp", tindeqIntensity: "Try Hard", tindeqHC50L: "", tindeqHC50R: "", tindeqHCTHL: "", tindeqHCTHR: "", tindeqOH50L: "", tindeqOH50R: "", tindeqOHTHL: "", tindeqOHTHR: "", tindeqRFDL: "", tindeqRFDR: "", criticalForce: "", gripL: "", gripR: "", shoulderRatio: "", notes: "" });
 const emptyInjury = () => ({ date: "", condition: "", lThumb: 0, lIndex: 0, lMiddle: 0, lRing: 0, lPinky: 0, rThumb: 0, rIndex: 0, rMiddle: 0, rRing: 0, rPinky: 0, elbowL: 0, elbowR: 0, shoulderL: 0, shoulderR: 0, legL: 0, legR: 0, details: "", notes: "", site: null, pain: 0 });
@@ -1264,6 +1265,7 @@ export default function ClimbingTracker() {
   // the athlete's stored profile.
   async function startUser(session) {
     const uid = session.user.id;
+    setLiveOwner(uid);
     sessionRef.current = session;
     // Coach tab access comes from the database (admins / coach_access tables),
     // not user_metadata, which any user can edit for themselves.
@@ -1440,6 +1442,18 @@ export default function ClimbingTracker() {
   }
 
   async function handleSignOut() {
+    // A live session still running is saved first, so nothing is left on this phone.
+    const running = !previewMode && initialized.current ? readActiveLiveSession() : null;
+    if (running) {
+      if (running.climbs?.length || running.journal?.trim()) {
+        if (!window.confirm("You have a live session running. Save it and sign out?")) return;
+        const grades = { boulder: BOULDER_GRADES, sport: SPORT_GRADES };
+        const done = running.phase === "summary" ? running : finishSession(running, grades, { auto: true });
+        saveLiveSession(done, summarizeLiveSession(done, grades));
+        await new Promise(r => setTimeout(r, 100)); // let the change reach the save queue
+      }
+      clearActiveLiveSession();
+    }
     // Don't drop changes that haven't reached the server.
     if (Object.keys(pendingRef.current).length) {
       await Promise.all(Object.keys(pendingRef.current).map(flushSave));
@@ -1718,6 +1732,9 @@ export default function ClimbingTracker() {
     : weekOnOffSplit, [previewMode, sampleData, weekOnOffSplit]);
   const todayEWMA = ewmaData[selectedDate] || { acute: 0, chronic: 0, ratio: 0 };
 
+  const openInjuries = useMemo(() => activeInjuries(injuryData, selectedDate, injuryCondName, maxPainOfEntry), [injuryData, selectedDate]);
+  // For the reminder before hard pulls: today's injuries, whichever day is on screen, and milder pain too.
+  const pullingInjuries = useMemo(() => activeInjuries(injuryData, todayStr(), injuryCondName, maxPainOfEntry, { minPain: 1 }).filter(x => x.pulling), [injuryData]);
   const readiness = useMemo(() => {
   const getReadiness = () => {
     if (wellnessCount < 4) return { color: "gray", summary: "Not enough wellness data today", items: [], positiveItems: [], isBaseline: false, baselineDay: 0 };
@@ -1861,9 +1878,9 @@ export default function ClimbingTracker() {
 
     return { color, summary, items: flaggedItems, positiveItems, isBaseline: false, baselineDay: daysWithData };
   };
-  return getReadiness();
+  return withInjuries(getReadiness(), openInjuries);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dailyData, selectedDate, settings.instrument, wellnessCount, wellnessTotal, day, datesSorted]);
+  }, [openInjuries, dailyData, selectedDate, settings.instrument, wellnessCount, wellnessTotal, day, datesSorted]);
 
   const positiveCues = useMemo(() => {
     const getPositiveCues = () => {
@@ -2182,9 +2199,9 @@ export default function ClimbingTracker() {
     // One workload entry per climbing type used, each with its own share of the
     // session time in exact minutes (one decimal), all at the session RPE.
     const typeMin = Object.keys(sum.typeMin || {}).length ? sum.typeMin : { [ls.sessionType]: sum.totalMin };
-    const newSessions = Object.entries(typeMin).map(([type, min]) => {
+    const newSessions = Object.entries(typeMin).map(([type, min], i) => {
       const labels = [...new Set(ls.climbs.filter(c => (c.sessionType || ls.sessionType) === type).map(c => c.setLabel).filter(Boolean))];
-      return { ...emptySession(), sessionType: type, sessionDuration: String(min), sessionRPE: String(ls.sessionRPE), notes: `Live session${labels.length ? ` · ${labels.join(", ")}` : ""}`, liveSessionId: ls.id };
+      return { ...emptySession(), sessionType: type, sessionDuration: String(min), sessionRPE: String(ls.sessionRPE), notes: `Live session${labels.length ? ` · ${labels.join(", ")}` : ""}`, journal: i === 0 ? (ls.journal || "").trim() : "", liveSessionId: ls.id };
     });
     setDailyData(prev => {
       const d = prev[date] || emptyDay();
@@ -2192,7 +2209,7 @@ export default function ClimbingTracker() {
       newSessions.forEach(ns => {
         // Fill an empty placeholder or a Rest entry rather than adding alongside it.
         const slot = sessions.findIndex(x => (!x.sessionType || x.sessionType === "Rest") && !x.sessionDuration);
-        if (slot >= 0) sessions[slot] = ns; else sessions.push(ns);
+        if (slot >= 0) sessions[slot] = { ...ns, journal: [sessions[slot].journal, ns.journal].filter(Boolean).join("\n") }; else sessions.push(ns);
       });
       return { ...prev, [date]: withLoad({ ...d, sessions }) };
     });
@@ -2471,6 +2488,7 @@ export default function ClimbingTracker() {
           </div>
         )}
       </div>}
+      <PullingInjuries.Provider value={pullingInjuries}>
       <main className="max-w-2xl mx-auto px-4 py-4 pb-24">
         {autoSavedNote && (
           <div className="mb-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-3 flex gap-3 items-start">
@@ -2533,6 +2551,7 @@ export default function ClimbingTracker() {
         {tab === "coach" && isAdmin && <CoachView {...{ coachUsers, currentUser: displayName, loadUserData, coachViewUser, setCoachViewUser, coachData, setCoachData, isAdmin: isFullAdmin }} />}
         {tab === "coach" && !isAdmin && <div className="flex items-center justify-center h-40 text-slate-600 text-sm">Coach access required</div>}
       </main>
+      </PullingInjuries.Provider>
       <nav className="fixed bottom-0 left-0 right-0 bg-slate-950/95 backdrop-blur-xl border-t border-slate-800/50 z-50">
         <div className="max-w-2xl mx-auto flex">
           {navTabs.map(t => <button key={t.id} onClick={() => setTab(t.id)} className={`flex-1 py-2.5 flex flex-col items-center gap-0.5 transition-colors ${tab === t.id ? "text-sky-400" : "text-slate-600 hover:text-slate-400"}`}><t.icon size={20} strokeWidth={tab === t.id ? 2.5 : 1.5} /><span className="text-[12px] font-medium">{t.label}</span></button>)}
@@ -2607,7 +2626,7 @@ function getNudge({ readiness, todayEWMA, day, dailyData, datesSorted, selectedD
   const nudgeState = profile?.nudgeState || {};
   const variants = nudgeVariants({ profile, assessData, settings });
   const triggers = [
-    { key: 'rest-high-load',           active: todayEWMA.ratio > 1.3 && readiness.color === "red" },
+    { key: 'rest-high-load',           active: todayEWMA.ratio > 1.3 && readiness.wellnessColor === "red" },
     { key: 'hydration-hot-conditions', active: day.conditions === 'Hot' },
     { key: 'hydration-force-drop',     active: (() => {
         const mt = day.markerType || settings.instrument;
@@ -2673,7 +2692,7 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
       const d = prev[selectedDate] || emptyDay();
       if (f === 'sessionType' && v === 'Rest') {
         // Rest day: single session, no load values
-        return { ...prev, [selectedDate]: { ...d, sessions: [{ ...emptySession(), sessionType: 'Rest' }], sessionLoad: 0 } };
+        return { ...prev, [selectedDate]: { ...d, sessions: [{ ...emptySession(), sessionType: 'Rest', journal: d.sessions?.[idx]?.journal || "" }], sessionLoad: 0 } };
       }
       const sessions = [...(d.sessions?.length > 0 ? d.sessions : daySessions)];
       const updated = { ...sessions[idx], [f]: v };
@@ -2979,6 +2998,13 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
                 </div>}
                 {sLoad > 0 && <div className="col-span-3 flex justify-between text-xs"><span className="text-slate-500">Load</span><span className="font-bold text-sky-400 font-mono">{sLoad}</span></div>}
               </div>}
+              {sess.sessionType && <label className="block mt-2">
+                <span className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider">How did it go?</span>
+                <textarea value={sess.journal || ""} onChange={e => quickUpdateSession(idx, "journal", e.target.value)} rows={2} maxLength={2000}
+                  placeholder="What felt hard, anything that hurt, sleep, food, what you were working on..."
+                  className="mt-1 w-full bg-slate-900/60 border border-slate-600/50 rounded-lg px-3 py-2 text-sm text-slate-200 placeholder-slate-600 focus:outline-none focus:border-sky-500/50" />
+                {idx === 0 && <span className="text-[12px] text-slate-500">Optional. Your coaches and Summit's admin can read this.</span>}
+              </label>}
             </div>;
           })}
           {daySessions.length > 0 && daySessions[0].sessionType !== "Rest" && (
@@ -3888,6 +3914,7 @@ function AssessView({ assessData, setAssessData, settings, injuryData, setInjury
 // ─── INJURY VIEW ───
 // Name an entry is tracked under: the typed condition name, or the body-site label
 // when none was typed. Computed on read only, so stored entries are never rewritten.
+const maxPainOfEntry = (e) => Math.max(e.lThumb || 0, e.lIndex || 0, e.lMiddle || 0, e.lRing || 0, e.lPinky || 0, e.rThumb || 0, e.rIndex || 0, e.rMiddle || 0, e.rRing || 0, e.rPinky || 0, e.elbowL || 0, e.elbowR || 0, e.shoulderL || 0, e.shoulderR || 0, e.legL || 0, e.legR || 0, e.pain || 0);
 const injuryCondName = (e) => ((e?.condition || "").trim() || siteLabel(e?.site) || "").trim();
 function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorted, openNew, onOpenNewHandled }) {
   const [form, setForm] = useState({ ...emptyInjury(), date: todayStr() });
@@ -3938,7 +3965,6 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
   if (Math.max(form.legL || 0, form.legR || 0) >= 3) flags.push("Leg ≥3");
   if ((form.pain || 0) >= 3) flags.push("Pain ≥3");
 
-  const maxPainOfEntry = (e) => Math.max(e.lThumb || 0, e.lIndex || 0, e.lMiddle || 0, e.lRing || 0, e.lPinky || 0, e.rThumb || 0, e.rIndex || 0, e.rMiddle || 0, e.rRing || 0, e.rPinky || 0, e.elbowL || 0, e.elbowR || 0, e.shoulderL || 0, e.shoulderR || 0, e.legL || 0, e.legR || 0, e.pain || 0);
 
   // Existing condition names for dropdown
   const existingConditions = useMemo(() => {

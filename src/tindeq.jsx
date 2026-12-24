@@ -2,6 +2,7 @@
 // Connects straight to the Progressor from the browser (Web Bluetooth) using
 // Tindeq's open Progressor API: one service, a notify characteristic for data
 // and a write characteristic for single-byte commands. Force arrives in kg.
+import { PullReminder } from "./safety";
 import { useEffect, useRef, useState } from "react";
 import { X, Bluetooth, RotateCcw, Check } from "lucide-react";
 
@@ -150,6 +151,7 @@ export function TindeqCapture({ mode, unit, title, onDone, onClose }) {
           <button onClick={onClose} className="p-1 text-slate-400"><X size={20} /></button>
         </div>
 
+        {bluetoothAvailable() && <PullReminder />}
         {!bluetoothAvailable() ? (
           <div className="mt-4 text-sm text-slate-300 space-y-2">
             <p>This browser can't use Bluetooth, so it can't reach the Tindeq.</p>

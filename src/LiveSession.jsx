@@ -22,17 +22,22 @@ export const LIVE_SESSION_TYPES = [
 const SET_LABELS = ["Limit", "Volume", "4x4", "Up-down-ups", "Circuit", "30/30", "Projecting", "Warm-up"];
 
 // ── storage ──
+// The running session belongs to whoever started it: another account on the same phone
+// never sees it.
+let owner = null;
+export const setLiveOwner = (id) => { owner = id || null; };
 export function clearActiveLiveSession() { writeActive(null); }
 export function readActiveLiveSession() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const s = JSON.parse(raw);
-    return s && s.v === 1 ? s : null;
+    if (!s || s.v !== 1) return null;
+    return s.owner && s.owner !== owner ? null : s;
   } catch { return null; }
 }
 function writeActive(s) {
-  try { if (s) localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); else localStorage.removeItem(STORAGE_KEY); } catch { /* storage unavailable: session still works in memory */ }
+  try { if (s) localStorage.setItem(STORAGE_KEY, JSON.stringify(owner ? { ...s, owner } : s)); else localStorage.removeItem(STORAGE_KEY); } catch { /* storage unavailable: session still works in memory */ }
 }
 
 // ── formatting ──
@@ -425,7 +430,7 @@ export function LiveSessionScreen({ onClose, onSave, grades, lastGrade, history,
     return (
       <>
       <SummaryScreen s={s} sum={sum} last={lastSameType} grades={grades}
-        setRPE={v => setS(p => ({ ...p, sessionRPE: v }))} onEditClimb={setEditIdx}
+        setRPE={v => setS(p => ({ ...p, sessionRPE: v }))} setJournal={v => setS(p => ({ ...p, journal: v }))} onEditClimb={setEditIdx}
         setTotal={sec => setS(p => ({ ...p, durationOverrideSec: sec }))}
         onAddBackRest={() => setS(p => ({ ...p, endedAt: p.trimmedEnd, trimmedEnd: null }))}
         onSave={save} onResume={() => setS(p => ({ ...p, phase: "ready", endedAt: null, trimmedEnd: null, durationOverrideSec: null, lastRestStart: p.climbs.length ? Date.now() : null }))}
@@ -832,7 +837,7 @@ function TotalTimeEdit({ totalSec, onChange }) {
   );
 }
 
-function SummaryScreen({ s, sum, last, grades, setRPE, setTotal, onAddBackRest, onEditClimb, onSave, onResume, confirmDiscard, setConfirmDiscard, onDiscard }) {
+function SummaryScreen({ s, sum, last, grades, setRPE, setJournal, setTotal, onAddBackRest, onEditClimb, onSave, onResume, confirmDiscard, setConfirmDiscard, onDiscard }) {
   const rpe = Number(s.sessionRPE) || 0;
   const load = rpe ? sum.totalMin * rpe : null;
   const lastSum = last?.summary || null;
@@ -929,6 +934,13 @@ function SummaryScreen({ s, sum, last, grades, setRPE, setTotal, onAddBackRest, 
             </> : <span className="text-slate-500">Optional. Without a rating, the session time is saved but no workload is added. You can rate it later on Today or in Saved sessions.</span>}
           </div>
         </div>
+
+        <label className="block mt-4 rounded-3xl bg-slate-900 border border-slate-800 p-4">
+          <span className="font-bold">How did it go?</span>
+          <textarea value={s.journal || ""} onChange={e => setJournal(e.target.value)} rows={3} maxLength={2000} placeholder="What felt hard, anything that hurt, sleep, food, what you were working on..."
+            className="mt-2 w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-base text-slate-100 placeholder-slate-600 focus:outline-none focus:border-sky-500" />
+          <span className="text-[12px] text-slate-500">Optional. Your coaches and Summit's admin can read this.</span>
+        </label>
 
         <button onClick={onSave} className="w-full mt-5 py-5 rounded-3xl bg-gradient-to-r from-sky-400 to-emerald-400 text-slate-950 text-xl font-black shadow-2xl shadow-sky-500/30 active:scale-[0.97]">
           Save session

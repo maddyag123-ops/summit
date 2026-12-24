@@ -4,6 +4,8 @@
 // Tindeq force into the game, and saves results into that day's log.
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, Bluetooth, Play, Gamepad2, Lock } from "lucide-react";
+import { PullCheck } from "./safety";
+import { ridgeBests } from "./stats";
 import { bluetoothAvailable, connectTindeq, isConnected, startStream, stopStream, tare, subscribe, analysePull } from "./tindeq";
 
 const KG2LB = 2.20462;
@@ -40,7 +42,7 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
 
   const prefs = profile?.gamePrefs || {};
   const setPrefs = (gameId, patch) => setProfile(p => ({ ...p, gamePrefs: { ...(p.gamePrefs || {}), [gameId]: { ...((p.gamePrefs || {})[gameId] || {}), ...patch } } }));
-  if (screen === "play" && game) return <GamePlayer game={game} unit={unit} maxKg={max?.kg || 0} bestRFD={profile?.gameBestRFD || {}} bestSource={profile?.gameBestRFDSource || {}}
+  if (screen === "play" && game) return <PullCheck key={game.id} warmup={game.id === "five-birds"} onBack={() => setScreen("list")}><GamePlayer game={game} bestScores={ridgeBests(dailyData)} unit={unit} maxKg={max?.kg || 0} bestRFD={profile?.gameBestRFD || {}} bestSource={profile?.gameBestRFDSource || {}}
     prefs={prefs[game.id] || {}} onPrefs={(patch) => setPrefs(game.id, patch)}
     onSaveBest={(best, source) => setProfile(p => ({ ...p, gameBestRFD: { ...(p.gameBestRFD || {}), ...best }, gameBestRFDSource: { ...(p.gameBestRFDSource || {}), ...source } }))}
     onBack={() => setScreen("list")} onChangeMax={() => setScreen("setup")}
@@ -54,7 +56,7 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
         const cur = p.gameBestRFD || {};
         return r.handBest > (cur[r.hand] || 0) ? { ...p, gameBestRFD: { ...cur, [r.hand]: r.handBest } } : p;
       });
-    }} />;
+    }} /></PullCheck>;
 
   const fmt = (kg) => `${(unit === "lbs" ? kg * KG2LB : kg).toFixed(0)} ${unit}`;
   return (
@@ -126,7 +128,7 @@ function MaxSetup({ unit, max, assessData, onBack, onSave }) {
           <button onClick={() => setMode(null)} className="w-full text-xs text-slate-500">Back</button>
         </div>
       )}
-      {mode === "test" && <MaxTest unit={unit} onDone={(kg) => onSave(kg, "tested")} onCancel={() => setMode(null)} />}
+      {mode === "test" && <PullCheck onBack={() => setMode(null)}><MaxTest unit={unit} onDone={(kg) => onSave(kg, "tested")} onCancel={() => setMode(null)} /></PullCheck>}
     </div>
   );
 }
@@ -192,7 +194,7 @@ function MaxTest({ unit, onDone, onCancel }) {
 
 const RIDGE_LEVELS = { warmup1: "Warm-up 1", warmup2: "Warm-up 2", easy: "Easy", medium: "Medium", hard: "Hard" };
 // Runs a game page and feeds it targets and live force.
-function GamePlayer({ game, unit, maxKg, bestRFD, bestSource, prefs, onPrefs, onSaveBest, onBack, onChangeMax, onResult }) {
+function GamePlayer({ game, bestScores, unit, maxKg, bestRFD, bestSource, prefs, onPrefs, onSaveBest, onBack, onChangeMax, onResult }) {
   const level = BIRD_LEVELS[prefs.difficulty] ? prefs.difficulty : "medium";
   const pcts = BIRD_LEVELS[level].pcts;
   const frame = useRef(null);
@@ -202,7 +204,7 @@ function GamePlayer({ game, unit, maxKg, bestRFD, bestSource, prefs, onPrefs, on
   const targets = pcts.map(p => Math.round(maxKg * p) / 100);
   const post = (m) => frame.current?.contentWindow?.postMessage(m, window.location.origin);
   const sendConfig = () => {
-    post({ type: "config", targets, pcts, unit, maxKg, bestRFD, bestSource, prefs, note: `${BIRD_LEVELS[level].label}: targets are ${pcts.join(", ")}% of your max pull (${(unit === "lbs" ? maxKg * KG2LB : maxKg).toFixed(0)} ${unit}).` });
+    post({ type: "config", targets, pcts, unit, maxKg, bestRFD, bestSource, bestScores, prefs, note: `${BIRD_LEVELS[level].label}: targets are ${pcts.join(", ")}% of your max pull (${(unit === "lbs" ? maxKg * KG2LB : maxKg).toFixed(0)} ${unit}).` });
     post({ type: "source", live: isConnected() });
   };
 

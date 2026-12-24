@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dayLoad, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText } from "./stats.js";
+import { dayLoad, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText, activeInjuries, withInjuries, ridgeBests, anonymiser } from "./stats.js";
 
 const boulder = (min, rpe) => ({ sessionType: "Bouldering — Power", sessionDuration: String(min), sessionRPE: String(rpe) });
 const rest = { sessionType: "Rest" };
@@ -44,4 +44,34 @@ test("hand-typed running counts aren't added twice", () => {
 test("wording", () => {
   assert.equal(vsNormal(1.08), "+8%"); assert.equal(vsNormal(0.9), "−10%"); assert.equal(vsNormal(1), "same"); assert.equal(vsNormal(0), "—");
   assert.equal(usualText({ label: "Stress", arrow: "↓", z: 1.5 }), "Stress much lower than usual");
+});
+
+const nameOf = (e) => e.condition || "", painOf = (e) => e.pain || 0;
+test("open injuries: latest entry counts, resolved, mild and old ones don't", () => {
+  const hand = { region: "hand" };
+  const log = [
+    { condition: "Ring", date: "2026-12-10", pain: 7, site: hand }, { condition: "Ring", date: "2026-12-20", pain: 4, site: hand },
+    { condition: "Knee", date: "2026-12-19", pain: 6, site: { region: "knee" } },
+    { condition: "Elbow", date: "2026-12-18", pain: 6 }, { _type: "resolved", condition: "Elbow", date: "2026-12-21" },
+    { condition: "Neck", date: "2026-12-20", pain: 1 }, { condition: "Old", date: "2026-10-01", pain: 8 },
+  ];
+  assert.deepEqual(activeInjuries(log, "2026-12-24", nameOf, painOf).map(i => [i.name, i.pain, i.pulling]), [["Knee", 6, false], ["Ring", 4, true]]);
+  assert.deepEqual(activeInjuries(log, "2026-12-12", nameOf, painOf).map(i => [i.name, i.pain]), [["Ring", 7]]);
+});
+test("readiness never looks good with an open injury", () => {
+  const good = { color: "green", summary: "Looking good", items: [], positiveItems: [] };
+  assert.equal(withInjuries(good, []).summary, "Looking good");
+  const r = withInjuries(good, [{ name: "Ring", pain: 4 }]);
+  assert.equal(r.color, "yellow"); assert.equal(r.summary, "Go easy: ongoing injury"); assert.equal(r.items[0].label, "Ring: pain 4/10");
+  assert.equal(withInjuries(good, [{ name: "Ring", pain: 6 }]).color, "red");
+});
+test("best scores keep Tindeq and simulated runs apart", () => {
+  const g = (o) => ({ game: "ridge-runner", difficulty: "easy", ...o });
+  assert.deepEqual(ridgeBests({ a: { games: [g({ score: 900, live: true }), g({ score: 1200 })] }, b: { games: [g({ score: 950, live: true }), { game: "five-birds", score: 5 }] } }), { live: { easy: 950 }, sim: { easy: 1200 } });
+});
+test("anonymised rows keep patterns and drop anything identifying", () => {
+  const scrub = anonymiser("2026-12-01");
+  const a = scrub({ date: "2026-12-03", route: "The Prow", climbKey: "L1766_9", journal: "with Sam", condition: "Sam's elbow", liveSessionId: "x", rpe: "7", age: 33, startedAt: 1766000000000, games: [{ date: "2026-12-03T18:00:00Z", score: 5 }] });
+  assert.deepEqual(a, { day: 3, climb_code: "climb_001", same_climb: "climb_002", rpe: "7", age_band: "30-34", startedAt: "", games: [{ day: 3, score: 5 }] });
+  assert.equal(scrub({ route: "the prow " }).climb_code, "climb_001");
 });

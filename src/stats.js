@@ -104,3 +104,76 @@ export const usualText = (item) => {
   const strong = item.z != null ? Math.abs(item.z) >= 1.5 : (item.arrow || "").length === 2;
   return `${item.label} ${strong ? "much " : ""}${(item.arrow || "").includes("↑") ? "higher" : "lower"} than usual`;
 };
+
+// Injuries still open on `date`: for each condition, its latest entry on or before that
+// day, unless it's marked resolved, pain has settled below `minPain`, or nothing has been
+// logged for `maxAge` days (old enough that we can't assume it still hurts).
+export function activeInjuries(entries, date, nameOf, painOf, { minPain = 3, maxAge = 30 } = {}) {
+  const latest = {}, resolved = new Set();
+  (entries || []).forEach(e => {
+    if (e.date && e.date > date) return;
+    const name = e._type === "resolved" ? (e.condition || "").trim() : nameOf(e);
+    if (!name) return;
+    if (e._type === "resolved") resolved.add(name);
+    else if (!latest[name] || (e.date || "") >= (latest[name].date || "")) latest[name] = e;
+  });
+  return Object.entries(latest)
+    .map(([name, e]) => ({ name, pain: painOf(e), date: e.date || "", pulling: affectsPulling(e) }))
+    .filter(i => !resolved.has(i.name) && i.pain >= minPain && i.date && dayGap(i.date, date) <= maxAge)
+    .sort((a, b) => b.pain - a.pain);
+}
+const PULLING = new Set(["shoulder", "upper_arm", "elbow_inner", "elbow_outer", "forearm_flexor", "forearm_extensor", "wrist", "hand"]);
+// Would a hard pull load it? Entries with no body-map site count, unless only the legs hurt.
+export const affectsPulling = (e) => e.site?.region ? PULLING.has(e.site.region) || e.site.region === "other"
+  : !(Math.max(num(e.legL), num(e.legR)) > 0 && !num(e.pain));
+
+// Put open injuries into the readiness result. They always show, and never read as "looking good".
+export function withInjuries(r, injuries) {
+  if (!injuries.length) return { ...r, wellnessColor: r.color };
+  const others = (r.items || []).length;
+  return { ...r, wellnessColor: r.color,
+    color: injuries[0].pain >= 5 || r.color === "red" ? "red" : "yellow",
+    summary: `Go easy: ongoing injury${others ? ` and ${others} other thing${others > 1 ? "s" : ""} to note` : ""}`,
+    items: [...injuries.map(i => ({ label: `${i.name}: pain ${i.pain}/10`, arrow: null, z: null, pct: null, fullLabel: true })), ...(r.items || [])] };
+}
+
+// Best Ridge Runner score per level. Tindeq and simulated runs are kept apart.
+export function ridgeBests(daily) {
+  const out = { live: {}, sim: {} };
+  Object.values(daily || {}).forEach(d => (d?.games || []).forEach(g => {
+    if (g.game !== "ridge-runner" || !g.difficulty || !(g.score > 0)) return;
+    const m = out[g.live ? "live" : "sim"];
+    m[g.difficulty] = Math.max(m[g.difficulty] || 0, g.score);
+  }));
+  return out;
+}
+
+// ── Anonymised export ──
+// Free text, names and record IDs (which contain timestamps).
+const IDENTIFYING = new Set(["username", "user_id", "dob", "notes", "journal", "details", "name", "email", "conditions", "condition", "location", "locationDetails", "other", "id", "liveSessionId", "session_id"]);
+const ISO = /^\d{4}-\d{2}-\d{2}/;
+// One per athlete: turns dates into "day N since their first log" and climb names into
+// climb_001..., so patterns and repeat tries survive but people and places don't.
+export function anonymiser(firstDate) {
+  const codes = {};
+  const code = (v) => codes[String(v).trim().toLowerCase()] ||= `climb_${String(Object.keys(codes).length + 1).padStart(3, "0")}`;
+  const dayNo = (v) => firstDate ? dayGap(firstDate, String(v).slice(0, 10)) + 1 : "";
+  const clean = (v) => {
+    if (Array.isArray(v)) return v.map(clean);
+    if (v && typeof v === "object") return scrub(v);
+    if (typeof v === "string" && ISO.test(v)) return dayNo(v);
+    if (typeof v === "number" && v > 1e11) return ""; // epoch timestamps
+    return v;
+  };
+  const scrub = (obj) => {
+    const out = {};
+    Object.entries(obj || {}).forEach(([k, v]) => {
+      if (IDENTIFYING.has(k)) return;
+      if (k === "route" || k === "climbKey") { out[k === "route" ? "climb_code" : "same_climb"] = v ? code(k === "route" ? v : `key:${v}`) : ""; return; }
+      if (k === "age") { const a = num(v); out.age_band = a ? `${Math.floor(a / 5) * 5}-${Math.floor(a / 5) * 5 + 4}` : ""; return; }
+      out[k === "date" ? "day" : k] = clean(v);
+    });
+    return out;
+  };
+  return scrub;
+}
