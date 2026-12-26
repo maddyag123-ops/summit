@@ -177,3 +177,52 @@ export function anonymiser(firstDate) {
   };
   return scrub;
 }
+
+// ── Friends leaderboard ──
+const RIDGE_ORDER = ["warmup1", "warmup2", "easy", "medium", "hard"];
+const PULL_FIELDS = ["tindeqHCTHL", "tindeqHCTHR", "tindeqOHTHL", "tindeqOHTHR"]; // one-hand, try-hard peaks
+const KG = (v, unit) => unit === "kg" ? v : v / 2.20462;
+// One-hand Tindeq pulls by date, in kg: morning readings, assessments and a tested one-hand max.
+export function oneHandPulls(daily, assess, profile, unit) {
+  const best = (o) => Math.max(0, ...PULL_FIELDS.map(f => Number(o?.[f]) || 0));
+  const out = [...Object.entries(daily || {}).map(([date, d]) => ({ date, kg: KG(best(d), unit) })),
+    ...(assess || []).map(a => ({ date: a.date, kg: KG(best(a), unit) }))];
+  const m = profile?.gameMaxOne;
+  if (m?.source === "tested") out.push({ date: m.date, kg: m.kg });
+  return out.filter(p => p.date && p.kg > 0);
+}
+// The only numbers friends ever see. Simulated games don't count.
+export function boardStats({ daily, assess, profile, unit, today }) {
+  const pulls = oneHandPulls(daily, assess, profile, unit).filter(p => p.date <= today);
+  const top = (a) => a.length ? Math.max(...a.map(p => p.kg)) : 0;
+  const recent = top(pulls.filter(p => p.date > shiftDay(today, -30)));
+  const before = top(pulls.filter(p => p.date <= shiftDay(today, -30) && p.date > shiftDay(today, -120)));
+  const out = {};
+  if (top(pulls)) out.maxPullKg = Math.round(top(pulls) * 10) / 10;
+  if (recent && before) out.improvedPct = Math.round((recent / before - 1) * 100);
+  let warm = 0;
+  Object.entries(daily || {}).forEach(([date, d]) => {
+    const games = (d?.games || []).filter(g => g.live);
+    if (date > shiftDay(today, -28) && date <= today && games.some(g => g.game === "five-birds" || /^warmup/.test(g.difficulty || ""))) warm++;
+    games.forEach(g => {
+      if (g.game === "five-birds" && g.band > 0) out.birdsPct = Math.max(out.birdsPct || 0, Math.round(g.band * 100));
+      const lv = RIDGE_ORDER.indexOf(g.difficulty);
+      if (g.game === "ridge-runner" && g.passed && lv >= 0 && (lv > (out.ridgeLevel ?? -1) || (lv === out.ridgeLevel && g.score > out.ridgeScore))) { out.ridgeLevel = lv; out.ridgeScore = g.score; }
+    });
+  });
+  if (warm) out.warmups28 = warm;
+  return out;
+}
+export const BOARDS = [
+  { id: "max", label: "Max pull", hint: "Best one-hand Tindeq pull", value: s => s.maxPullKg },
+  { id: "warm", label: "Warm-ups", hint: "Days with a Tindeq warm-up game, last 28 days", value: s => s.warmups28 },
+  { id: "improved", label: "Most improved", hint: "Best pull in the last 30 days compared with the 3 months before", value: s => s.improvedPct },
+  { id: "ridge", label: "Ridge Runner", hint: "Hardest level cleared, then best score", value: s => s.ridgeLevel == null ? undefined : s.ridgeLevel * 1e5 + (s.ridgeScore || 0) },
+  { id: "birds", label: "Five Birds", hint: "Best share of time in the green band", value: s => s.birdsPct },
+];
+// Highest first. Equal scores share a place, and people with no score yet are listed last without one.
+export function rankBoard(rows, board) {
+  const got = rows.map(r => ({ ...r, value: board.value(r.stats || {}) }));
+  const has = got.filter(r => r.value != null).sort((a, b) => b.value - a.value);
+  return [...has.map(r => ({ ...r, place: has.findIndex(x => x.value === r.value) + 1 })), ...got.filter(r => r.value == null)];
+}

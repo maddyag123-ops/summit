@@ -167,7 +167,7 @@ canvas#sky{display:block;width:100%;height:100%}
 
     <aside class="card">
       <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">
-        <span class="label">The routine · 3 pulls per set · 7 s on, 3 s off</span>
+        <span class="label" id="routinelbl">The routine · 3 pulls per set · 7 s on, 3 s off</span>
       </div>
       <div class="routine" id="routine"></div>
       <label class="maxrow"><span class="label">Level</span><select id="level"><option value="beginner">Beginner</option><option value="intermediate" selected>Intermediate</option><option value="advanced">Advanced</option><option value="elite">Elite</option><option value="pro">Pro</option><option value="custom">Custom</option></select></label>
@@ -252,7 +252,8 @@ const BIRDS = [
     ["l","M134 77 L149 80","#6E6555",2.6],
     ["c",[142,83,3.2],"#F0C12E",0],["c",[142,83,2],"#2B1A0E",0]]}
 ];
-const REPS = 3, HANG = 7, REST = 3, SETREST = 20;
+const REPS = 3, HANG = 7, REST = 3, SETREST = 20, SWITCH = 10;
+let ONEHAND = false; // true: every bird is flown left hand, then right
 const LEVELS = {
   beginner:{name:"Beginner", kg:[8,11,14,17,20], note:"New to load-cell training. Light pulls that just get blood moving."},
   intermediate:{name:"Intermediate", kg:[12,17,22,27,32], note:"Climbing around V3–V5. Builds to a firm but easy pull."},
@@ -278,7 +279,7 @@ addEventListener("message", e => {
   const m = e.data || {};
   if(m.type === "config" && Array.isArray(m.targets) && m.targets.length === 5){
     LEVELS.summit = {name:"Your max", kg:m.targets.slice(), note:m.note || "Targets are a share of your max pull."};
-    level = "summit"; targets = m.targets.slice(); UNIT = m.unit === "lbs" ? "lbs" : "kg"; PCTS = m.pcts || null; MAXKG = m.maxKg || null;
+    level = "summit"; targets = m.targets.slice(); UNIT = m.unit === "lbs" ? "lbs" : "kg"; PCTS = m.pcts || null; ONEHAND = m.hands === "one"; $("routinelbl").textContent = `The routine · 3 pulls per ${ONEHAND ? "hand" : "set"} · 7 s on, 3 s off`; MAXKG = m.maxKg || null;
     if(!S){ renderRoutine(); $("g-unit").textContent = UNIT.toUpperCase(); }
   }
   if(m.type === "source"){ liveForce = !!m.live; $("srcchip").textContent = liveForce ? "Tindeq" : "Simulated"; }
@@ -417,15 +418,18 @@ let S = null, doneUntil = 0, doneMsg = "";
 function buildPhases(){
   const ph = [{type:"prep", dur:5, set:0}];
   BIRDS.forEach((b, s) => {
-    ph.push({type:"intro", dur:3.5, set:s});
-    for(let r=0;r<REPS;r++){ ph.push({type:"hang", dur:HANG, set:s, rep:r}); if(r<REPS-1) ph.push({type:"rest", dur:REST, set:s, rep:r}); }
+    ph.push({type:"intro", dur:3.5, set:s, hand:ONEHAND ? "L" : null});
+    (ONEHAND ? ["L","R"] : [null]).forEach((hand, h) => {
+      if(h) ph.push({type:"switch", dur:SWITCH, set:s, hand});
+      for(let r=0;r<REPS;r++){ ph.push({type:"hang", dur:HANG, set:s, rep:r, hand}); if(r<REPS-1) ph.push({type:"rest", dur:REST, set:s, rep:r, hand}); }
+    });
     if(s < BIRDS.length-1) ph.push({type:"setrest", dur:SETREST, set:s});
   });
   return ph;
 }
 function start(){
   ensureAudio(); requestWake();
-  S = {phases:buildPhases(), idx:0, t:0, targets:targets.slice(), reps:[], cur:null};
+  S = {onehand:ONEHAND, phases:buildPhases(), idx:0, t:0, targets:targets.slice(), reps:[], cur:null};
   BIRDS.forEach((_,i) => { $("res"+i).hidden = true; $("set"+i).classList.remove("now","done"); });
   $("start").textContent = "Stop"; $("level").disabled = true; document.querySelectorAll(".set input").forEach(x => x.disabled = true);
   flyer.enter(0, true);
@@ -443,10 +447,10 @@ $("ov-stop").addEventListener("click", () => { if(S) stop(); });
 function onPhase(){
   const ph = S.phases[S.idx];
   BIRDS.forEach((_,i) => $("set"+i).classList.toggle("now", i === ph.set && ph.type !== "setrest"));
-  $("skip").hidden = !(ph.type === "setrest" || ph.type === "prep");
+  $("skip").hidden = !(ph.type === "setrest" || ph.type === "switch" || ph.type === "prep");
   if(ph.type === "intro") flyer.enter(ph.set, false);
-  if(ph.type === "hang"){ S.cur = {set:ph.set, rep:ph.rep, time:0, inBand:0, sum:0, peak:0}; beep(880,.18); }
-  else if(ph.type === "rest" || ph.type === "setrest") beep(440,.18);
+  if(ph.type === "hang"){ S.cur = {set:ph.set, rep:ph.rep, hand:ph.hand, time:0, inBand:0, sum:0, peak:0}; beep(880,.18); }
+  else if(ph.type === "rest" || ph.type === "setrest" || ph.type === "switch") beep(440,.18);
 }
 function advance(dt){
   if(!S) return;
@@ -459,37 +463,38 @@ function advance(dt){
   const before = Math.ceil(ph.dur - S.t); S.t += dt; const after = Math.ceil(ph.dur - S.t);
   if(ph.type !== "hang" && ph.type !== "intro" && after !== before && after <= 3 && after > 0) beep(660,.07);
   if(S.t >= ph.dur){
-    if(ph.type === "hang"){ S.reps.push(S.cur); S.cur = null; if(ph.rep === REPS-1) showSetResult(ph.set); }
+    if(ph.type === "hang"){ S.reps.push(S.cur); S.cur = null; if(ph.rep === REPS-1 && ph.hand !== "L") showSetResult(ph.set); }
     S.idx++; S.t = 0;
     if(S.idx >= S.phases.length){ finish(); return; }
     onPhase();
   }
 }
-function setStats(reps, set){
-  const rs = reps.filter(r => r.set === set);
+function setStats(reps, set, hand){
+  const rs = reps.filter(r => r.set === set && (!hand || r.hand === hand));
   const time = rs.reduce((a,r)=>a+r.time,0) || 1;
   return {avg: rs.reduce((a,r)=>a+r.sum,0)/time, peak: Math.max(0,...rs.map(r=>r.peak)), band: rs.reduce((a,r)=>a+r.inBand,0)/time};
 }
 function showSetResult(i){
   const st = setStats(S.reps, i);
+  if(S.onehand) st.hands = ["L","R"].map(h => [h, setStats(S.reps, i, h).band]);
   writeResult(i, st);
   $("set"+i).classList.add("done");
 }
 function writeResult(i, st){
   const el = $("res"+i);
-  el.innerHTML = `<span>avg <b>${fmtU(st.avg,1)}</b></span><span>peak <b>${fmtU(st.peak,1)}</b></span><span>in band <b style="color:var(--${st.band>=.6?'band':st.band>=.35?'hang':'warn'})">${Math.round(st.band*100)}%</b></span>`;
+  el.innerHTML = `<span>avg <b>${fmtU(st.avg,1)}</b></span><span>peak <b>${fmtU(st.peak,1)}</b></span><span>in band <b style="color:var(--${st.band>=.6?'band':st.band>=.35?'hang':'warn'})">${Math.round(st.band*100)}%</b></span>${st.hands ? st.hands.map(([h, b]) => `<span>${h} <b>${Math.round(b*100)}%</b></span>`).join("") : ""}`;
   el.hidden = false;
 }
 let lastResults = null;
 function restoreResults(){ if(lastResults) lastResults.forEach((st,i) => writeResult(i, st)); }
 function finish(){
-  const sets = BIRDS.map((b,i) => setStats(S.reps, i));
+  const sets = BIRDS.map((b,i) => { const st = setStats(S.reps, i); if(S.onehand) st.hands = ["L","R"].map(h => [h, setStats(S.reps, i, h).band]); return st; });
   const band = sets.reduce((a,s)=>a+s.band,0)/sets.length;
   lastResults = sets;
   logs.push({date:new Date().toISOString(), level, targets:S.targets, band, sets:sets.map((s,i)=>({bird:BIRDS[i].id, avg:+s.avg.toFixed(1), peak:+s.peak.toFixed(1), band:+s.band.toFixed(3)}))});
   save(); renderHistory();
-  if(EMBED) parent.postMessage({type:"result", game:"five-birds", date:new Date().toISOString(), live:liveForce, maxKg:MAXKG, pcts:PCTS, targets:S.targets, band:+band.toFixed(3),
-    sets:sets.map((s,i)=>({bird:BIRDS[i].id, target:S.targets[i], avg:+s.avg.toFixed(1), peak:+s.peak.toFixed(1), band:+s.band.toFixed(3)}))}, "*");
+  if(EMBED) parent.postMessage({type:"result", game:"five-birds", hands:S.onehand ? "one" : "both", date:new Date().toISOString(), live:liveForce, maxKg:MAXKG, pcts:PCTS, targets:S.targets, band:+band.toFixed(3),
+    sets:sets.map((s,i)=>({bird:BIRDS[i].id, target:S.targets[i], avg:+s.avg.toFixed(1), peak:+s.peak.toFixed(1), band:+s.band.toFixed(3), ...(s.hands ? {bandL:+s.hands[0][1].toFixed(3), bandR:+s.hands[1][1].toFixed(3)} : {})}))}, "*");
   stop(`Warm-up done · ${Math.round(band*100)}% in band`);
   beep(990,.25);
 }
@@ -586,45 +591,47 @@ function drawScene(dt, ph){
 }
 
 /* ---------- HUD ---------- */
-const NAMES = {prep:"Get ready", intro:"Next bird", hang:"Pull", rest:"Ease off", setrest:"Rest", idle:"Ready", done:"Done"};
+const NAMES = {prep:"Get ready", intro:"Next bird", hang:"Pull", rest:"Ease off", switch:"Switch", setrest:"Rest", idle:"Ready", done:"Done"};
 function updateHud(){
   const ph = S ? S.phases[S.idx] : null;
   const type = ph ? ph.type : (doneUntil > performance.now() ? "done" : "idle");
   const left = ph ? Math.max(0, ph.dur - S.t) : 0;
-  $("h-phase").textContent = NAMES[type].toUpperCase();
+  const HN = {L:"left", R:"right"}[ph?.hand] || "";
+  $("h-phase").textContent = NAMES[type].toUpperCase() + (type === "hang" ? (HN ? ` · ${HN.toUpperCase()}` : "") : "");
   $("h-time").textContent = ph && type !== "intro" ? Math.ceil(left) : "–";
   $("h-set").textContent = ph ? `${ph.set+1} / 5` : "– / 5";
   $("h-bird").textContent = ph ? BIRDS[ph.set].name : "5 birds";
-  $("h-rep").textContent = ph && (type === "hang" || type === "rest") ? `${Math.min(ph.rep+1,REPS)} / ${REPS}` : `– / ${REPS}`;
+  $("h-rep").textContent = ph && (type === "hang" || type === "rest") ? `${ph.hand ? ph.hand + " " : ""}${Math.min(ph.rep+1,REPS)} / ${REPS}` : `– / ${REPS}`;
   const big = $("h-big");
   if(type === "intro" || type === "prep" || type === "setrest"){
     const ni = type === "setrest" ? ph.set+1 : ph.set, nx = BIRDS[ni];
     big.hidden = false; $("h-bigname").textContent = (type === "setrest" ? "Up next: " : "") + nx.name;
-    $("h-bigsub").textContent = `${nx.grip} · ${fmtU(S.targets[ni])}`;
+    $("h-bigsub").textContent = `${nx.grip} · ${fmtU(S.targets[ni])}${S.onehand ? " · left first" : ""}`;
   } else big.hidden = true;
   const m = $("h-msg"); let txt = "", c = "var(--fg)";
   if(type === "idle") txt = "Press Start, then pull";
   else if(type === "done"){ txt = doneMsg; c = "var(--band)"; }
-  else if(type === "prep") txt = "Hands on the grips";
+  else if(type === "prep") txt = S.onehand ? "Left hand on the grip" : "Hands on the grips";
   else if(type === "intro") txt = "Gliding in…";
   else if(type === "setrest"){ txt = "Shake out your hands"; c = "var(--rest)"; }
+  else if(type === "switch"){ txt = "Switch hands"; c = "var(--rest)"; }
   else if(type === "rest"){ txt = "Let go"; c = "var(--rest)"; }
   else { const tgt = S.targets[ph.set], d = force - tgt;
     if(Math.abs(d) <= BANDKG(ph.set)){ txt = "Hold it there"; c = "var(--band)"; }
-    else if(d < 0){ txt = force < SCALE()*0.04 ? "Pull to fly" : "Pull harder"; c = "var(--hang)"; }
+    else if(d < 0){ txt = force < SCALE()*0.04 ? (HN ? `Pull with your ${HN}` : "Pull to fly") : "Pull harder"; c = "var(--hang)"; }
     else { txt = "Ease off"; c = "var(--warn)"; } }
   m.textContent = txt; m.style.color = c;
 
   // full-screen rest / let-go takeover
-  const ov = $("rest-ov"), showOv = !!ph && (type === "rest" || type === "setrest");
+  const ov = $("rest-ov"), showOv = !!ph && (type === "rest" || type === "setrest" || type === "switch");
   ov.hidden = !showOv;
   document.querySelector(".hud").style.visibility = showOv ? "hidden" : "";
   if(showOv){
     const letgo = type === "rest";
     ov.className = "restov " + (letgo ? "letgo" : "resting");
-    $("ov-label").textContent = letgo ? "Let go" : "Rest";
+    $("ov-label").textContent = letgo ? "Let go" : type === "switch" ? "Switch hands" : "Rest";
     $("ov-num").textContent = Math.ceil(left);
-    $("ov-sub").textContent = letgo ? `Pull ${ph.rep+2} of ${REPS} next` : `Shake out your hands · up next: ${BIRDS[ph.set+1].name}, ${fmtU(S.targets[ph.set+1])}`;
+    $("ov-sub").textContent = letgo ? `${HN ? HN[0].toUpperCase() + HN.slice(1) + " hand, pull" : "Pull"} ${ph.rep+2} of ${REPS} next` : type === "switch" ? `Right hand next · ${BIRDS[ph.set].name}, ${fmtU(S.targets[ph.set])}` : `Shake out your hands · up next: ${BIRDS[ph.set+1].name}, ${fmtU(S.targets[ph.set+1])}${S.onehand ? ", left hand" : ""}`;
     $("ov-skip").hidden = letgo;
   }
 

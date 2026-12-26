@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { ReferenceLine, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, BarChart, Bar, Cell, ComposedChart, Area } from "recharts";
-import { Activity, Bluetooth, Gamepad2, ChevronLeft, ChevronRight, Plus, Trash2, TrendingUp, AlertTriangle, CheckCircle, MinusCircle, Heart, BarChart3, Mountain, Settings, X, ChevronDown, ChevronUp, Check, Download, Upload, Loader, Users, Calendar } from "lucide-react";
+import { Activity, Bluetooth, Gamepad2, ChevronLeft, ChevronRight, Plus, Trash2, TrendingUp, AlertTriangle, CheckCircle, MinusCircle, Heart, BarChart3, Mountain, Settings, X, ChevronDown, ChevronUp, Check, Download, Upload, Loader, Users, Calendar, Home, Plus as LogIcon, Sun } from "lucide-react";
 import { supabase } from './supabase';
 import { exportAllAthletes } from './exportData';
 import { TindeqCapture } from './tindeq';
 import { GamesView } from './GamesView';
-import { dayLoad, withLoad, shiftDay, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText, activeInjuries, withInjuries } from './stats';
+import { HomeView } from './HomeView';
+import { dayLoad, withLoad, shiftDay, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText, activeInjuries, withInjuries, boardStats } from './stats';
 import { PullingInjuries } from './safety';
 import { LiveSessionScreen, setLiveOwner, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions, readActiveLiveSession, clearActiveLiveSession, isIdle, finishSession, summarizeLiveSession, AUTOSAVED_KEY, IDLE_AUTOSAVE_MIN } from './LiveSession';
 
@@ -294,7 +295,7 @@ const WELLNESS_ITEMS = [
 ];
 
 // ─── Defaults ───
-const emptyDay = () => ({ sleepQuality: "", sleepDuration: "", soreness: "", fingerSoreness: "", stress: "", motivation: "", conditions: "", hrv: "", markerType: "Tindeq", tindeqGripType: "Half Crimp", tindeqIntensity: "Try Hard", gripL: "", gripR: "", tindeqHC50L: "", tindeqHC50R: "", tindeqHCTHL: "", tindeqHCTHR: "", tindeqOH50L: "", tindeqOH50R: "", tindeqOHTHL: "", tindeqOHTHR: "", sessions: [], notes: "" });
+const emptyDay = () => ({ sleepQuality: "", sleepDuration: "", soreness: "", fingerSoreness: "", stress: "", motivation: "", conditions: "", markerType: "Tindeq", tindeqGripType: "Half Crimp", tindeqIntensity: "Try Hard", gripL: "", gripR: "", tindeqHC50L: "", tindeqHC50R: "", tindeqHCTHL: "", tindeqHCTHR: "", tindeqOH50L: "", tindeqOH50R: "", tindeqOHTHL: "", tindeqOHTHR: "", sessions: [], notes: "" });
 const emptySession = () => ({ sessionType: "", sessionDuration: "", sessionRPE: "", notes: "", journal: "", outdoor: false });
 const emptyClimb = () => ({ route: "", type: "", gradeSport: "", gradeBoulder: "", styles: [], sendType: "", wallAngle: "", rpe: "", attempts: "", moves: "", sent: false, isProject: false, instrument: "Tindeq", tindeqGripType: "Half Crimp", tindeqIntensity: "Try Hard", postHC50L: "", postHC50R: "", postHCTHL: "", postHCTHR: "", postOH50L: "", postOH50R: "", postOHTHL: "", postOHTHR: "", postRFDL: "", postRFDR: "", postGripL: "", postGripR: "", notes: "" });
 const emptyAssess = () => ({ date: "", bodyweight: "", maxHang: "", weightedPullup: "", tindeqGripType: "Half Crimp", tindeqIntensity: "Try Hard", tindeqHC50L: "", tindeqHC50R: "", tindeqHCTHL: "", tindeqHCTHR: "", tindeqOH50L: "", tindeqOH50R: "", tindeqOHTHL: "", tindeqOHTHR: "", tindeqRFDL: "", tindeqRFDR: "", criticalForce: "", gripL: "", gripR: "", shoulderRatio: "", notes: "" });
@@ -1220,7 +1221,12 @@ export default function ClimbingTracker() {
   const [authName, setAuthName] = useState("");
   const [authError, setAuthError] = useState(null);
   const [authLoading, setAuthLoading] = useState(false);
-  const [tab, setTab] = useState("today");
+  const [tab, setTab] = useState("home");
+  const [tabOpts, setTabOpts] = useState({}); // where to land inside a tab, e.g. { section: "injury" }
+  const go = (id, opts = {}) => {
+    if (id === "home" || (tab === "home" && id !== "coach")) setSelectedDate(todayStr()); // Home is always about today
+    setTabOpts(opts); setTab(id); window.scrollTo(0, 0);
+  };
   const [selectedDate, setSelectedDate] = useState(todayStr());
   const [dailyData, setDailyData] = useState({});
   const [climbData, setClimbData] = useState({});
@@ -1461,7 +1467,7 @@ export default function ClimbingTracker() {
     }
     initialized.current = false;
     await supabase.auth.signOut();
-    setTab("today");
+    setTab("home");
   }
 
   // Debounced save: batches rapid edits into one request per table. A change stays in
@@ -1768,24 +1774,10 @@ export default function ClimbingTracker() {
       }
     }
 
-    // HRV Z-score (optional — only if athlete logs HRV)
-    let hrvZFlag = null;
-    const hrvVals = datesSorted.filter(d => d < selectedDate).map(d => Number(dailyData[d]?.hrv) || 0).filter(v => v > 0);
-    const curHRV = Number(day.hrv) || 0;
-    if (hrvVals.length >= 5 && curHRV > 0) {
-      const hStats = rollingStats(hrvVals, 14);
-      if (hStats && hStats.sd > 0) {
-        const hz = zScore(curHRV, hStats.mean, hStats.sd);
-        if (hz < -1.5) hrvZFlag = { label: "HRV", arrow: "↓↓", z: hz, pct: null };
-        else if (hz < -1) hrvZFlag = { label: "HRV", arrow: "↓", z: hz, pct: null };
-      }
-    }
-
     // During baseline period, use simplified logic
     if (isBaseline) {
       const flagged = [];
       if (forceZFlag) flagged.push(forceZFlag);
-      if (hrvZFlag) flagged.push(hrvZFlag);
       const allFlagged = wellnessTotal < 36 ? [{ label: "Wellness", arrow: wellnessTotal < 30 ? "↓↓" : "↓", z: null, pct: null }, ...flagged] : flagged;
       const fc = allFlagged.length;
       const bColor = fc >= 2 ? "red" : fc > 0 ? "yellow" : "gray";
@@ -1818,7 +1810,6 @@ export default function ClimbingTracker() {
     });
 
     if (forceZFlag) flaggedItems.push(forceZFlag);
-    if (hrvZFlag) flaggedItems.push(hrvZFlag);
     if (loadTrajectory?.isUnusual) {
       flaggedItems.push({
         label: `Load is ${loadTrajectory.label}`,
@@ -2263,12 +2254,20 @@ export default function ClimbingTracker() {
     reader.readAsText(file);
   };
 
+  const homeStats = {
+    loadLine: datesInRange(datesSorted, 30, todayStr()).map(d => ({ d, acute: ewmaData[d]?.acute || 0, chronic: ewmaData[d]?.chronic || 0, ratio: ewmaData[d]?.ratio || 0 })),
+    totals: climbTotals(climbData), streak: loggingStreak(dailyData, todayStr()),
+    trained7: Array.from({ length: 7 }, (_, n) => shiftDay(todayStr(), -n)).filter(d => dayLoad(dailyData[d]) > 0).length,
+    records: personalRecordsOf(climbData, dailyData, assessData),
+  };
+  const myBoardStats = boardStats({ daily: dailyData, assess: assessData, profile, unit: settings.unit, today: todayStr() });
   const navTabs = [
-    { id: "today", label: "Today", icon: Activity },
+    { id: "home", label: "Home", icon: Home },
+    { id: "today", label: "Log", icon: LogIcon },
     { id: "climbs", label: "Climbs", icon: Mountain },
     { id: "games", label: "Games", icon: Gamepad2 },
-    { id: "assess", label: "Assess", icon: TrendingUp },
-    { id: "dashboard", label: "Dash", icon: BarChart3 },
+    // Check-in, Injuries, Strength tests and Coach open from Home.
+    { id: "dashboard", label: "Charts", icon: BarChart3 },
     // Plan (block system) is hidden until it's built. Set SHOW_PLAN_TAB to true to bring it back.
     ...(SHOW_PLAN_TAB ? [{ id: "plan", label: "Plan", icon: Calendar }] : []),
   ];
@@ -2523,9 +2522,13 @@ export default function ClimbingTracker() {
             </div>}
           </div>
         )}
-        {tab === "today" && <TodayView {...{ selectedDate, setSelectedDate, shiftDate, day, updateDay, wellnessTotal, wellnessCount, readiness, positiveCues, restPattern, loadTrajectory, deloadStatus, sessionLoad, fingerLoad, todayEWMA, settings, dailyData, daySessions, setDailyData, profile, setProfile, datesSorted, assessData, morningMarker30DayAvg }} />}
-        {tab === "climbs" && <ClimbView {...{ selectedDate, setSelectedDate, shiftDate, climbData, setClimbData, settings, dailyData, setDailyData, profile, datesSorted, saveLiveSession }} />}
-        {tab === "assess" && <AssessView {...{ assessData, setAssessData, settings, injuryData, setInjuryData, dailyData, ewmaData, datesSorted }} />}
+        {["checkin", "assess", "coach"].includes(tab) && <button onClick={() => go("home")} className="flex items-center gap-1 text-sm text-sky-400 font-semibold mb-3 py-1"><ChevronLeft size={16} /> Home</button>}
+        {tab === "home" && <HomeView {...{ go, readiness, wellnessTotal, wellnessCount, sessions: daySessions, isCoach: authReady && isAdmin }} name={displayName} {...homeStats}
+          board={{ stats: myBoardStats, name: displayName, unit: settings.unit === "kg" ? "kg" : "lbs", isAdmin: isFullAdmin, paused: previewMode }} />}
+        {tab === "checkin" && <TodayView part="checkin" onDone={() => go("home")} {...{ selectedDate, setSelectedDate, shiftDate, day, updateDay, wellnessTotal, wellnessCount, readiness, positiveCues, restPattern, loadTrajectory, deloadStatus, sessionLoad, fingerLoad, todayEWMA, settings, dailyData, daySessions, setDailyData, profile, setProfile, datesSorted, assessData, morningMarker30DayAvg }} />}
+        {tab === "today" && <TodayView part="log" onCheckin={() => go("checkin")} {...{ selectedDate, setSelectedDate, shiftDate, day, updateDay, wellnessTotal, wellnessCount, readiness, positiveCues, restPattern, loadTrajectory, deloadStatus, sessionLoad, fingerLoad, todayEWMA, settings, dailyData, daySessions, setDailyData, profile, setProfile, datesSorted, assessData, morningMarker30DayAvg }} />}
+        {tab === "climbs" && <ClimbView {...{ selectedDate, setSelectedDate, shiftDate, climbData, setClimbData, settings, dailyData, setDailyData, profile, datesSorted, saveLiveSession }} openLive={!!tabOpts.live} />}
+        {tab === "assess" && <AssessView {...{ assessData, setAssessData, settings, injuryData, setInjuryData, dailyData, ewmaData, datesSorted }} section={tabOpts.section} />}
         {tab === "dashboard" && <>
           {(datesSorted.length < 14 || isAdmin) && (
             <button onClick={() => setPreviewMode(p => !p)}
@@ -2554,8 +2557,7 @@ export default function ClimbingTracker() {
       </PullingInjuries.Provider>
       <nav className="fixed bottom-0 left-0 right-0 bg-slate-950/95 backdrop-blur-xl border-t border-slate-800/50 z-50">
         <div className="max-w-2xl mx-auto flex">
-          {navTabs.map(t => <button key={t.id} onClick={() => setTab(t.id)} className={`flex-1 py-2.5 flex flex-col items-center gap-0.5 transition-colors ${tab === t.id ? "text-sky-400" : "text-slate-600 hover:text-slate-400"}`}><t.icon size={20} strokeWidth={tab === t.id ? 2.5 : 1.5} /><span className="text-[12px] font-medium">{t.label}</span></button>)}
-          {authReady && isAdmin && <button onClick={() => setTab("coach")} className={`flex-1 py-2.5 flex flex-col items-center gap-0.5 transition-colors ${tab === "coach" ? "text-sky-400" : "text-slate-600 hover:text-slate-400"}`}><Users size={20} strokeWidth={tab === "coach" ? 2.5 : 1.5} /><span className="text-[12px] font-medium">Coach</span></button>}
+          {navTabs.map(t => <button key={t.id} onClick={() => go(t.id)} aria-current={tab === t.id ? "page" : undefined} className={`flex-1 py-2.5 flex flex-col items-center gap-0.5 transition-colors ${tab === t.id ? "text-sky-400" : "text-slate-400 hover:text-slate-200"}`}><t.icon size={20} strokeWidth={tab === t.id ? 2.5 : 1.5} /><span className="text-[12px] font-medium">{t.label}</span></button>)}
         </div>
       </nav>
       {showProfileEdit && <ProfileSetupScreen profile={profile} setProfile={setProfile} settings={settings} userId={userId} onClose={() => setShowProfileEdit(false)} />}
@@ -2653,7 +2655,7 @@ function getNudge({ readiness, todayEWMA, day, dailyData, datesSorted, selectedD
   return null;
 }
 
-function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, wellnessTotal, wellnessCount, readiness, positiveCues, restPattern, loadTrajectory, deloadStatus, sessionLoad, fingerLoad, todayEWMA, settings, dailyData, daySessions, setDailyData, profile, setProfile, datesSorted, assessData, morningMarker30DayAvg }) {
+function TodayView({ part, onDone, onCheckin, selectedDate, setSelectedDate, shiftDate, day, updateDay, wellnessTotal, wellnessCount, readiness, positiveCues, restPattern, loadTrajectory, deloadStatus, sessionLoad, fingerLoad, todayEWMA, settings, dailyData, daySessions, setDailyData, profile, setProfile, datesSorted, assessData, morningMarker30DayAvg }) {
   const [showForceMarker, setShowForceMarker] = useState(false);
   const [showForceInfo, setShowForceInfo] = useState(false);
   const isToday = selectedDate === todayStr();
@@ -2729,7 +2731,12 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
         </div>
         <button onClick={() => shiftDate(1)} className="p-2 rounded-lg hover:bg-slate-800"><ChevronRight size={20} className="text-slate-400" /></button>
       </div>
-      <Card className={`border-l-4 ${readiness.color === "green" ? "border-l-emerald-500" : readiness.color === "yellow" ? "border-l-amber-500" : readiness.color === "red" ? "border-l-red-500" : "border-l-slate-600"}`}>
+      {part === "log" && <button onClick={onCheckin} className={`w-full text-left rounded-2xl px-4 py-3 border flex items-center gap-3 ${wellnessCount === 6 ? "bg-slate-800/60 border-slate-700/50" : "bg-amber-400/15 border-amber-400/40"}`}>
+        {wellnessCount === 6 ? <Check size={18} className="text-emerald-300" /> : <Sun size={18} className="text-amber-300" />}
+        <span className="flex-1 text-sm font-semibold text-slate-200">Morning check-in</span>
+        <span className="text-xs text-slate-400">{wellnessCount === 6 ? `${wellnessTotal}/60 · edit` : `${wellnessCount} of 6 answered`}</span><ChevronRight size={16} className="text-slate-500" />
+      </button>}
+      {part === "log" && <Card className={`border-l-4 ${readiness.color === "green" ? "border-l-emerald-500" : readiness.color === "yellow" ? "border-l-amber-500" : readiness.color === "red" ? "border-l-red-500" : "border-l-slate-600"}`}>
         <div className="flex items-center justify-between">
           <div className="flex-1">
             <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-1">Readiness</div>
@@ -2938,10 +2945,10 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
           </div>
           <div className="text-[12px] text-slate-600 mt-1.5 text-center">Average daily load (minutes × effort)</div>
         </div>}
-      </Card>
+      </Card>}
       {true && <>
         {/* Quick wellness */}
-        <Card>
+        {part === "checkin" && <Card>
           <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-4">Wellness <span className="text-slate-600">(1=poor, 10=excellent)</span></div>
           <div className="space-y-4">
             <WellnessRow label="Sleep Quality" value={day.sleepQuality} onChange={v => updateDay(selectedDate, "sleepQuality", v)} lowLabel="Terrible" highLabel="Excellent" />
@@ -2950,10 +2957,6 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
             <WellnessRow label="Finger Soreness" value={day.fingerSoreness} onChange={v => updateDay(selectedDate, "fingerSoreness", v)} lowLabel="Extremely sore" highLabel="No soreness" displayReversed={true} />
             <WellnessRow label="Stress" value={day.stress} onChange={v => updateDay(selectedDate, "stress", v)} lowLabel="Extremely stressed" highLabel="No stress" displayReversed={true} />
             <WellnessRow label="Motivation" value={day.motivation} onChange={v => updateDay(selectedDate, "motivation", v)} lowLabel="Not motivated at all" highLabel="Extremely motivated" />
-          </div>
-          {/* Optional HRV */}
-          <div className="mt-4 pt-3 border-t border-slate-700/30">
-            <Input label="Morning HRV (ms, optional)" value={day.hrv} onChange={v => updateDay(selectedDate, "hrv", v)} type="number" placeholder="e.g., 65" />
           </div>
           <div className="mt-4 pt-3 border-t border-slate-700/30">
             <label className="text-[12px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 block">Today's Conditions <span className="text-slate-600">(optional)</span></label>
@@ -2964,10 +2967,10 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
               ))}
             </div>
           </div>
-        </Card>
+        </Card>}
 
         {/* Quick session */}
-        <Card>
+        {part === "log" && <Card>
           <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Session</div>
           {daySessions.length === 0 && (
             <div className="space-y-2">
@@ -3043,9 +3046,10 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
             </button>
           )}
           {sessionLoad > 0 && daySessions.length > 1 && <div className="mt-2 flex justify-between text-xs"><span className="text-slate-500">Total</span><span className="font-bold text-sky-400 font-mono">{sessionLoad}</span></div>}
-        </Card>
+        </Card>}
       </>}
 
+      {part === "checkin" && <>
       {/* Force Marker — collapsible optional section */}
       <div className="flex items-center justify-between mt-4">
         <button onClick={() => setShowForceMarker(p => !p)}
@@ -3067,7 +3071,7 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
             <div className="space-y-3">
               <div>
                 <div className="text-[12px] font-bold text-sky-400 uppercase tracking-wider mb-1">Morning</div>
-                <div className="text-xs text-slate-400">Today tab — Force Marker section</div>
+                <div className="text-xs text-slate-400">Home → Morning check-in → Force Marker</div>
               </div>
               <div className="flex items-center gap-3">
                 <div className="w-2 h-2 rounded-full bg-sky-400 shrink-0" />
@@ -3159,17 +3163,16 @@ function TodayView({ selectedDate, setSelectedDate, shiftDate, day, updateDay, w
             </div>
           );
         })()}
-        <div className="mt-4 pt-3 border-t border-slate-700/30">
-          <Input label="Morning HRV (ms, optional)" value={day.hrv} onChange={v => updateDay(selectedDate, "hrv", v)} type="number" placeholder="e.g., 65" />
-          <p className="text-[12px] text-slate-600 mt-1">From Polar, Garmin, Apple Watch, or HRV4Training</p>
-        </div>
       </Card>}
+      <button onClick={onDone} className="w-full py-3 rounded-2xl bg-sky-500 text-slate-950 font-bold">Done</button>
+      <p className="text-center text-[12px] text-slate-500 !mt-2">Answers save as you go.</p>
+      </>}
     </div>
   );
 }
 
 // ─── CLIMB VIEW ───
-function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setClimbData, settings, dailyData, setDailyData, profile, datesSorted, saveLiveSession }) {
+function ClimbView({ openLive = false, selectedDate, setSelectedDate, shiftDate, climbData, setClimbData, settings, dailyData, setDailyData, profile, datesSorted, saveLiveSession }) {
   const isToday = selectedDate === todayStr();
   const unit = settings.unit || "lbs";
   const emptyDC = () => ({ baselineInstrument: settings.instrument, baselineL: "", baselineR: "", baselineGripL: "", baselineGripR: "", climbs: [] });
@@ -3182,7 +3185,7 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
   const [dupUndoTimeout, setDupUndoTimeout] = useState(null);
   const [nameFocused, setNameFocused] = useState({});
   const [showProjects, setShowProjects] = useState(false);
-  const [showLive, setShowLive] = useState(false);
+  const [showLive, setShowLive] = useState(openLive);
   const liveProjectNames = useMemo(() => [...new Set(Object.values(climbData).flatMap(d => (d?.climbs || []).filter(c => c.isProject && c.route).map(c => c.route.trim())))].sort(), [climbData]);
 
   // Edit a saved live session. `edited` climbs carry _orig (their position in the
@@ -3828,8 +3831,8 @@ function ClimbView({ selectedDate, setSelectedDate, shiftDate, climbData, setCli
 }
 
 // ─── ASSESS VIEW ───
-function AssessView({ assessData, setAssessData, settings, injuryData, setInjuryData, dailyData, ewmaData, datesSorted }) {
-  const [assessSection, setAssessSection] = useState('injury');
+function AssessView({ section, assessData, setAssessData, settings, injuryData, setInjuryData, dailyData, ewmaData, datesSorted }) {
+  const [assessSection, setAssessSection] = useState(section || 'injury');
   const [openNewInjury, setOpenNewInjury] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({ ...emptyAssess(), date: todayStr() });
@@ -4256,6 +4259,27 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
 const fmtTime = (t) => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 const timeAxis = { dataKey: "t", type: "number", scale: "time", domain: ["dataMin", "dataMax"], tickFormatter: fmtTime, tick: { fill: "#94a3b8", fontSize: 11 }, tickCount: 6, minTickGap: 16, interval: "preserveStartEnd" };
 const soloDot = ({ cx, cy, payload, stroke, index, dataKey }) => payload?.solo && cy != null ? <circle key={`${dataKey}${index}`} cx={cx} cy={cy} r={3} fill={stroke} /> : <g key={`${dataKey}${index}`} />;
+// Best sends and pulls, shown on Home and Charts.
+function personalRecordsOf(climbData, dailyData, assessData) {
+  const sportGradeIdx = (g) => SPORT_GRADES.indexOf(g);
+  const boulderGradeIdx = (g) => BOULDER_GRADES.indexOf(g);
+  let bestSport = "", bestBoulder = "", bestForce = 0, bestMaxHang = 0;
+  Object.values(climbData).forEach(dc => {
+    dc.climbs?.forEach(c => {
+      if (!c.sent) return;
+      if (c.gradeSport && sportGradeIdx(c.gradeSport) > sportGradeIdx(bestSport)) bestSport = c.gradeSport;
+      if (c.gradeBoulder && boulderGradeIdx(c.gradeBoulder) > boulderGradeIdx(bestBoulder)) bestBoulder = c.gradeBoulder;
+    });
+  });
+  Object.values(dailyData).forEach(dd => {
+    if (!dd) return;
+    const gf = gripFields("tindeq", dd.tindeqGripType, dd.tindeqIntensity);
+    const f = dayMarkerAvg(dd, dd.markerType || "Tindeq");
+    if (f > bestForce) bestForce = f;
+  });
+  assessData.forEach(a => { const h = Number(a.maxHang); if (h > bestMaxHang) bestMaxHang = h; });
+  return { bestSport, bestBoulder, bestForce: bestForce ? Math.round(bestForce * 10) / 10 : null, bestMaxHang: bestMaxHang || null };
+}
 function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, datesSorted, assessData, climbData }) {
   const [chart, setChart] = useState("ewma");
   const [range, setRange] = useState(60);
@@ -4292,26 +4316,7 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
   const totals = useMemo(() => climbTotals(climbData), [climbData]);
   const currentStreak = useMemo(() => loggingStreak(dailyData, todayStr()), [dailyData]);
 
-  const personalRecords = useMemo(() => {
-    const sportGradeIdx = (g) => SPORT_GRADES.indexOf(g);
-    const boulderGradeIdx = (g) => BOULDER_GRADES.indexOf(g);
-    let bestSport = "", bestBoulder = "", bestForce = 0, bestMaxHang = 0;
-    Object.values(climbData).forEach(dc => {
-      dc.climbs?.forEach(c => {
-        if (!c.sent) return;
-        if (c.gradeSport && sportGradeIdx(c.gradeSport) > sportGradeIdx(bestSport)) bestSport = c.gradeSport;
-        if (c.gradeBoulder && boulderGradeIdx(c.gradeBoulder) > boulderGradeIdx(bestBoulder)) bestBoulder = c.gradeBoulder;
-      });
-    });
-    Object.values(dailyData).forEach(dd => {
-      if (!dd) return;
-      const gf = gripFields("tindeq", dd.tindeqGripType, dd.tindeqIntensity);
-      const f = dayMarkerAvg(dd, dd.markerType || "Tindeq");
-      if (f > bestForce) bestForce = f;
-    });
-    assessData.forEach(a => { const h = Number(a.maxHang); if (h > bestMaxHang) bestMaxHang = h; });
-    return { bestSport, bestBoulder, bestForce: bestForce ? Math.round(bestForce * 10) / 10 : null, bestMaxHang: bestMaxHang || null };
-  }, [climbData, dailyData, assessData]);
+  const personalRecords = useMemo(() => personalRecordsOf(climbData, dailyData, assessData), [climbData, dailyData, assessData]);
 
   const tabs = [{ id: "ewma", l: "Load" }, { id: "wellness", l: "Wellness" }, { id: "force", l: "Force" }, { id: "style", l: "Style" }, { id: "grade", l: "Grades" }, { id: "assess", l: "Progress" }];
 
@@ -4320,7 +4325,7 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-lg font-bold">Dashboard</h2>
+        <h2 className="text-lg font-bold">Charts</h2>
         <div className="flex gap-0.5 bg-slate-900/50 rounded-lg p-0.5">
           {[{ v: 30, l: "30d" }, { v: 60, l: "60d" }, { v: 90, l: "90d" }, { v: "all", l: "All" }].map(r => (
             <button key={r.v} onClick={() => setRange(r.v)} className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-all ${range === r.v ? "bg-slate-700/60 text-white" : "text-slate-600 hover:text-slate-300"}`}>{r.l}</button>

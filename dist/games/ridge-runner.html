@@ -165,7 +165,10 @@ const levelNote = d => `Rocks need ${pct(d.lo)}–${pct(d.hi)}% of your best pul
 // A share of max pull when known, otherwise of the practice-jump peak.
 const holdKg = () => MAXKG ? MAXKG*D().hold : calibPeak ? calibPeak*D().hold*1.25 : 12;
 // Tell Summit to save choices and the best pull speed, so they're there next time.
-function savePrefs(){ if(EMBED) parent.postMessage({type:"savePrefs", game:"ridge-runner", prefs:{character, difficulty, hand}, bestRFD:{...BEST}, bestSource:{...bestSource}}, "*"); }
+// KEEP holds only speeds you typed in or pulled on a Tindeq. Tapping the screen never changes it.
+let KEEP = {}, KEEPSRC = {};
+const keepBest = src => { if(liveForce || src === "entered"){ KEEP[hand] = BEST[hand]; KEEPSRC[hand] = src; } };
+function savePrefs(){ if(EMBED) parent.postMessage({type:"savePrefs", game:"ridge-runner", prefs:{character, difficulty, hand}, bestRFD:{...KEEP}, bestSource:{...KEEPSRC}}, "*"); }
 const $ = id => document.getElementById(id);
 addEventListener("message", e => {
   const m = e.data || {};
@@ -186,7 +189,7 @@ addEventListener("message", e => {
 document.querySelectorAll("#handbtns .btn").forEach(b => b.onclick = () => { hand = b.dataset.hand; syncSetup(); updateIntro(); savePrefs(); });
 $("diffbtns").innerHTML = LEVELS.map(k => `<button class="btn" data-diff="${k}">${DIFF[k].name}<small></small></button>`).join("");
 document.querySelectorAll("#diffbtns .btn").forEach(b => b.onclick = () => { difficulty = level = b.dataset.diff; if(mode === "over") $("go").textContent = `Play ${D().name}`; syncSetup(); savePrefs(); });
-$("bestsave").onclick = () => { const v = parseFloat($("bestin").value); if(v >= 100 && v <= 20000){ BEST[hand] = v; bestSource[hand] = "entered"; $("bestin").value = ""; updateIntro(); savePrefs(); } };
+$("bestsave").onclick = () => { const v = parseFloat($("bestin").value); if(v >= 100 && v <= 20000){ BEST[hand] = v; bestSource[hand] = "entered"; keepBest("entered"); $("bestin").value = ""; updateIntro(); savePrefs(); } };
 $("retest").onclick = () => { if(mode === "run" || mode === "calib" || mode === "rest") return; ensureAudio(); requestWake(); startCalib(); };
 function syncSetup(){
   document.querySelectorAll("#handbtns .btn").forEach(x => x.classList.toggle("sel", x.dataset.hand === hand));
@@ -203,12 +206,24 @@ function updateIntro(){
 }
 
 /* ---------- pull detection + RFD ---------- */
+// A pull is a fast rise in force, not just force being there. Taking up slack, or resting
+// a little weight on the Tindeq, is ignored, and a new pull counts without fully letting go.
 const ONSET = 1.5, RELEASE = 0.8, WIN = 200000; // kg, kg, µs
+const RISE_WIN = 150000;                        // µs to look back over for a fast rise
 let armed = true, pull = null; // {t0, f0, rfd, done}
+let recent = [], slowSaid = false;
+// How much force must arrive within RISE_WIN: about 11% of your best speed, so gentle warm-up pulls still count.
+const riseKg = () => Math.min(1.5, Math.max(0.4, 0.11*(refBest || 900)/G*(RISE_WIN/1e6)));
+const atRiver = () => mode === "run" && goat.air && rocks.some(r => r.kind === "river" && !r.judged && r.x < goatX() + W*0.45*D().zoom);
 function onSample(kg, us){
   curForce = kg;
+  if(recent.length && us < recent[recent.length - 1].us) recent = []; // the Tindeq's clock restarted
+  recent.push({kg, us}); while(recent.length > 1 && us - recent[0].us > RISE_WIN) recent.shift();
   if(mode === "calib" && pull) pull.peak = Math.max(pull.peak || 0, kg);
-  if(!pull && armed && kg >= ONSET){ pull = {t0:us, f0:kg, est:0, done:false}; armed = false; startJump(); }
+  if(!pull && armed && kg >= ONSET && !atRiver()){ // on a river, force changes are the hold, not a new jump
+    if(kg - Math.min(...recent.map(r => r.kg)) >= riseKg()){ pull = {t0:us, f0:kg, est:0, done:false}; armed = false; slowSaid = false; startJump(); }
+    else if(!slowSaid && mode === "run" && !goat.air && kg > Math.max(6, holdKg())){ slowSaid = true; popText("Pull faster!", goatX() + 20, groundY() - bodyH() - 20, "#C8432B"); }
+  }
   if(pull && !pull.done){
     const dt = us - pull.t0;
     pull.top = Math.max(pull.top || 0, kg - pull.f0);
@@ -217,7 +232,12 @@ function onSample(kg, us){
     if(dt >= WIN){ pull.done = true; // Let go before 200 ms: score the force reached, over the full window, not zero.
       pull.rfd = Math.max(0, pull.est, pull.top*G/(WIN/1e6)); landRFD(pull.rfd); }
   }
-  if(kg < RELEASE){ armed = true; if(pull && pull.done) pull = null; }
+  // Ready for the next pull once force has clearly dropped from this one's peak.
+  if(pull) pull.high = Math.max(pull.high || 0, kg);
+  if(kg < RELEASE || (pull?.done && pull.high - kg > Math.max(1.5, pull.high*0.4))){
+    armed = true; if(kg < RELEASE) slowSaid = false;
+    if(pull?.done){ pull = null; recent = [{kg, us}]; }
+  }
 }
 
 /* ---------- simulated pull (tap/hold or space) ---------- */
@@ -265,8 +285,17 @@ let ending = false, restEnd = 0; // ending: last obstacle judged, finish() is on
 function apexFor(rfd){ return Math.min(1.25, rfd/refBest/D().scale/1.1)*MAXJ(); }
 function startJump(){
   if(mode !== "run" && mode !== "calib") return;
-  if(goat.air) return;
+  if(goat.air){ goat.queued = {pull, at:clock}; return; } // still in the air: keep it for the landing
   goat.air = true; goat.steer = true; goat.y = 0; goat.apex = MAXJ()*0.12; goat.vy = Math.sqrt(2*grav()*goat.apex); goat.squish = 1; beep(520, .06);
+}
+// A pull made just before landing jumps as she touches down. An older one is dropped, and she says so.
+const QUEUE_S = 0.5;
+let clock = 0; // game seconds
+function useQueued(){
+  const q = goat.queued; goat.queued = null;
+  if(!q || mode === "over") return;
+  if(clock - q.at > QUEUE_S){ popText("Too soon! Wait for PULL", goatX() + 40, groundY() - bodyH() - 20, "#C8432B"); return; }
+  startJump(); steerJump(q.pull.done ? q.pull.rfd : q.pull.est); if(q.pull.done) goat.steer = false;
 }
 function steerJump(est){
   if(!goat.steer) return;
@@ -282,13 +311,13 @@ function landRFD(rfd){
     calib.push(rfd);
     setTimeout(() => { if(pull?.peak) calibPeak = Math.max(calibPeak, pull.peak); }, 350);
     popText(`${Math.round(rfd)} N/s`, goatX(), groundY() - apexFor(rfd) - 30, "#0F7A84");
-    if(calib.length >= 3){ BEST[hand] = Math.max(...calib); bestSource[hand] = "tested"; updateIntro(); savePrefs(); setTimeout(() => startRun(), 900); }
+    if(calib.length >= 3){ BEST[hand] = Math.max(...calib); bestSource[hand] = "tested"; keepBest("tested"); updateIntro(); savePrefs(); setTimeout(() => startRun(), 900); }
     else setCue(`Practice ${calib.length + 1} of 3`, "#15212A");
     return;
   }
   const r = nextRock();
   if(r){ r.rfd = rfd; }
-  if(rfd > (BEST[hand] || 0) && mode === "run"){ BEST[hand] = rfd; bestSource[hand] = "tested"; popText("New best!", goatX(), groundY() - apexFor(rfd) - 54, "#C8932B"); beep(1180, .15); }
+  if(rfd > (BEST[hand] || 0) && mode === "run"){ BEST[hand] = rfd; bestSource[hand] = "tested"; keepBest("tested"); popText("New best!", goatX(), groundY() - apexFor(rfd) - 54, "#C8932B"); beep(1180, .15); }
 }
 function nextRock(){ return rocks.find(r => !r.judged && r.x + r.w > goatX() - 30); }
 
@@ -342,7 +371,7 @@ function popText(t, x, y, c){ pops.push({t, x, y, c, life:1}); }
 function renderHud(){ $("hearts").textContent = hearts > 4 ? `♥×${hearts}` : "♥".repeat(Math.max(0, hearts)) + "♡".repeat(Math.max(0, 3 - hearts)); $("score").textContent = score; $("jumpn").textContent = jumps.length; $("jumpt").textContent = JUMPS; $("lvl").textContent = D().name; }
 
 function step(dt){
-  simStep(dt);
+  clock += dt; simStep(dt);
   zoomShown += (D().zoom - zoomShown)*Math.min(1, dt*1.5);
   if(mode === "rest"){
     goat.run += dt*4; const left = Math.ceil((restEnd - performance.now())/1000);
@@ -360,10 +389,13 @@ function step(dt){
     // umbrella open: rise as normal, then sink slowly while the pull is held
     if(goat.glide && goat.vy <= 0){ goat.vy -= grav()*0.12*dt; goat.vy = Math.max(goat.vy, -MAXJ()*0.22); }
     else goat.vy -= grav()*dt;
-    if(goat.y <= 0 && goat.vy < 0){ goat.y = 0; goat.vy = 0; goat.air = false; goat.steer = false; goat.glide = false; goat.squish = 0.8; }
+    if(goat.y <= 0 && goat.vy < 0){ goat.y = 0; goat.vy = 0; goat.air = false; goat.steer = false; goat.glide = false; goat.squish = 0.8; useQueued(); }
   }
   goat.squish = Math.max(0, goat.squish - dt*4);
   goat.splash = Math.max(0, (goat.splash || 0) - dt*1.5);
+  // Fell in: she sinks to her chest and swims, then climbs out at the far bank.
+  const wet = !goat.air && rocks.some(r => r.kind === "river" && r.hit && r.x + 6 < goatX() && r.x + r.w - 6 > goatX());
+  goat.sink = Math.max(0, Math.min(1, (goat.sink || 0) + (wet ? dt*7 : -dt*9)));
   if(mode !== "run") return;
   // rocks
   spawnT -= dt;
@@ -384,7 +416,7 @@ function step(dt){
       if(overWater && goat.y <= 0.5 && !goat.air){
         rk.judged = true; rk.hit = true; hearts--; beep(160, .3);
         jumps.push({need:rk.need, rfd:rk.rfd || 0, cleared:false, river:true, holdS:+(rk.holdT || 0).toFixed(1)});
-        popText("Splash!", gx, groundY() - 30, "#3D7DD8"); goat.squish = 1.2; goat.splash = 1; renderHud();
+        popText("Splash! Hold longer", gx, groundY() - 30, "#3D7DD8"); goat.squish = 1.2; goat.splash = 1; renderHud();
       } else if(rk.x + rk.w < gx){
         rk.judged = true; score += 200;
         jumps.push({need:rk.need, rfd:rk.rfd || 0, cleared:true, river:true, holdS:+(rk.holdT || 0).toFixed(1)});
@@ -439,7 +471,7 @@ function finish(){
   $("ov-h").textContent = next ? `${D().name} done!` : passed ? "Summit!" : "Out of hearts";
   $("ov-p").innerHTML = `Cleared <b>${cleared}</b> of ${jumps.length} jumps · score <b>${score}</b>${topped && prev ? ` · <b style="color:#FFD166">New best!</b> (was ${prev})` : prev ? ` · best ${prev}` : ""}<br>Fastest pull: <b>${Math.round(best)} N/s</b>${rivers.length ? `<br>Rivers: <b>${rivers.filter(r => r.cleared).length}/${rivers.length}</b> floated · longest hold <b>${Math.max(...rivers.map(r => r.holdS || 0)).toFixed(1)} s</b>` : ""}`;
   if(EMBED) parent.postMessage({type:"result", game:"ridge-runner", date:new Date().toISOString(), live:liveForce, hand, difficulty:played, passed, character, score, cleared, total:jumps.length,
-    bestRFD:Math.round(best), handBest:Math.round(BEST[hand] || 0), band:jumps.length ? +(cleared/jumps.length).toFixed(3) : 0,
+    bestRFD:Math.round(best), handBest:Math.round(KEEP[hand] || 0), band:jumps.length ? +(cleared/jumps.length).toFixed(3) : 0,
     holdKg:+holdKg().toFixed(1), rivers:jumps.filter(j => j.river).map(j => ({cleared:j.cleared, holdS:j.holdS})),
     jumps:jumps.map(j => ({need:+j.need.toFixed(2), rfd:Math.round(j.rfd), cleared:j.cleared, river:!!j.river, holdS:j.holdS, ...(j.gate ? {gate:j.gate, max:+j.max.toFixed(2)} : {}), ...(j.miss ? {miss:j.miss} : {})}))}, "*");
   beep(990, .25);
@@ -473,6 +505,15 @@ function drawRiver(r){
     cx.beginPath(); cx.moveTo(rx - 7, ry); cx.quadraticCurveTo(rx, ry - 4, rx + 7, ry); cx.stroke(); }
   if(D().theme !== "volcano") cx.fillStyle = "#5BAE6A"; else cx.fillStyle = "#5A2A22"; [[0.25, 22], [0.6, 30], [0.85, 16]].forEach(([f, dy]) => { cx.beginPath(); cx.arc(x + w*f, gy + dy, 7, 0.3, Math.PI*2 - 0.3); cx.lineTo(x + w*f, gy + dy); cx.fill(); });
   if(r.hit){ cx.fillStyle = "rgba(255,255,255,.8)"; for(let i = 0; i < 6; i++){ cx.beginPath(); cx.arc(goatX() + Math.cos(i)*16, gy - 4 - Math.abs(Math.sin(i*1.7))*12*(goat.splash || 0), 3, 0, 7); cx.fill(); } }
+  cx.restore();
+}
+// The water in front of a swimming runner, with a ripple round her.
+function drawWaterFront(r, sc){
+  const gy = groundY(), x0 = r.x + 4, x1 = r.x + r.w - 4;
+  cx.save(); cx.globalAlpha = 0.88; cx.fillStyle = TH().water[0]; cx.fillRect(x0, gy + 4, x1 - x0, H - gy); cx.globalAlpha = 1;
+  cx.beginPath(); cx.rect(x0, 0, x1 - x0, H); cx.clip();
+  cx.strokeStyle = "rgba(255,255,255,.8)"; cx.lineWidth = 2;
+  [26, 38].forEach((w, i) => { cx.beginPath(); cx.ellipse(goatX() + 4*sc, gy + 6 + i*3, w*sc + Math.sin(goat.run + i)*3, 4*sc, 0, 0, 7); cx.stroke(); });
   cx.restore();
 }
 const TH = () => THEMES[D().theme];
@@ -778,10 +819,12 @@ function draw(){
   rocks.forEach(drawRock);
   const sc = Math.max(0.7, H/360)*zoomShown;
   // shadow
-  cx.fillStyle = "rgba(0,0,0,.18)"; const shw = 30*sc*Math.max(0.4, 1 - goat.y/MAXJ()*0.6);
+  cx.fillStyle = goat.sink ? "rgba(0,0,0,0)" : "rgba(0,0,0,.18)"; const shw = 30*sc*Math.max(0.4, 1 - goat.y/MAXJ()*0.6);
   cx.beginPath(); cx.ellipse(goatX() + 4*sc, gy + 3, shw, 5*sc, 0, 0, 7); cx.fill();
   if(goat.glide || (goat.air && rocks.some(r => r.kind === "river" && !r.judged && r.x < goatX() + W*0.45*D().zoom))) drawUmbrella(goatX() + 22*sc, gy - goat.y - 84*sc, sc, goat.glide);
-  drawRunner(goatX(), gy - goat.y - 2*sc + (goat.air ? 0 : Math.abs(Math.sin(goat.run))*-2*sc), sc, goat.run, goat.air, goat.squish, goat.vy);
+  const sunk = (goat.sink || 0)*bodyH()*0.5;
+  drawRunner(goatX(), gy - goat.y + sunk - 2*sc + (goat.air ? 0 : Math.abs(Math.sin(goat.run))*-2*sc), sc, goat.run, goat.air, goat.squish, goat.vy);
+  if(sunk > 1) rocks.forEach(r => { if(r.kind === "river" && r.hit) drawWaterFront(r, sc); });
   // floating texts
   pops.forEach(p => { cx.globalAlpha = Math.max(0, p.life); cx.fillStyle = p.c; cx.font = `800 ${Math.round(20*sc)}px 'Big Shoulders Display', sans-serif`; cx.textAlign = "center"; cx.fillText(p.t, p.x, p.y - (1 - p.life)*30); cx.globalAlpha = 1; });
 }

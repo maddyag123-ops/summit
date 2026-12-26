@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dayLoad, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText, activeInjuries, withInjuries, ridgeBests, anonymiser } from "./stats.js";
+import { dayLoad, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText, activeInjuries, withInjuries, ridgeBests, anonymiser, boardStats, rankBoard, BOARDS } from "./stats.js";
 
 const boulder = (min, rpe) => ({ sessionType: "Bouldering — Power", sessionDuration: String(min), sessionRPE: String(rpe) });
 const rest = { sessionType: "Rest" };
@@ -74,4 +74,19 @@ test("anonymised rows keep patterns and drop anything identifying", () => {
   const a = scrub({ date: "2026-12-03", route: "The Prow", climbKey: "L1766_9", journal: "with Sam", condition: "Sam's elbow", liveSessionId: "x", rpe: "7", age: 33, startedAt: 1766000000000, games: [{ date: "2026-12-03T18:00:00Z", score: 5 }] });
   assert.deepEqual(a, { day: 3, climb_code: "climb_001", same_climb: "climb_002", rpe: "7", age_band: "30-34", startedAt: "", games: [{ day: 3, score: 5 }] });
   assert.equal(scrub({ route: "the prow " }).climb_code, "climb_001");
+});
+
+test("leaderboard scores: Tindeq only, one hand, in kg", () => {
+  const g = (o) => ({ game: "ridge-runner", live: true, passed: true, ...o });
+  const daily = {
+    "2026-10-20": { tindeqHCTHL: "100" }, "2026-12-20": { tindeqHCTHR: "110", games: [{ game: "five-birds", live: true, band: 0.8 }] },
+    "2026-12-21": { games: [g({ difficulty: "easy", score: 900 }), g({ difficulty: "hard", score: 5000, live: false }), g({ difficulty: "medium", score: 200, passed: false })] },
+    "2026-12-22": { games: [g({ difficulty: "warmup1", score: 1200 })] },
+  };
+  assert.deepEqual(boardStats({ daily, assess: [], profile: {}, unit: "lbs", today: "2026-12-26" }), { maxPullKg: 49.9, improvedPct: 10, warmups28: 2, birdsPct: 80, ridgeLevel: 2, ridgeScore: 900 });
+  assert.deepEqual(boardStats({ daily: {}, assess: [], profile: {}, unit: "kg", today: "2026-12-26" }), {});
+});
+test("leaderboard ranking: ties share a place, no score comes last", () => {
+  const r = rankBoard([{ n: "a", stats: {} }, { n: "b", stats: { maxPullKg: 40 } }, { n: "c", stats: { maxPullKg: 50 } }, { n: "d", stats: { maxPullKg: 50 } }], BOARDS[0]);
+  assert.deepEqual(r.map(x => [x.n, x.place]), [["c", 1], ["d", 1], ["b", 3], ["a", undefined]]);
 });

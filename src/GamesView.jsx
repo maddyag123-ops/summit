@@ -30,20 +30,24 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
   const [screen, setScreen] = useState("list");
   const [game, setGame] = useState(null);
   const unit = settings?.unit === "kg" ? "kg" : "lbs";
-  const max = profile?.gameMax || null; // { kg, source, date }
+  const maxBoth = profile?.gameMax || null; // { kg, source, date }
+  // One hand has its own max. A max taken from an assessment was already one-handed.
+  const maxOne = profile?.gameMaxOne || (maxBoth?.source === "assessment" ? maxBoth : null);
+  const oneHand = game?.id === "five-birds" && profile?.gamePrefs?.["five-birds"]?.hands === "one";
+  const max = oneHand ? maxOne : maxBoth;
 
   const history = Object.entries(dailyData || {})
     .flatMap(([date, d]) => (d?.games || []).map(g => ({ ...g, day: date })))
     .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
 
-  if (screen === "setup") return <MaxSetup unit={unit} max={max} assessData={assessData}
-    onBack={() => setScreen("list")}
-    onSave={(kg, source) => { setProfile(p => ({ ...p, gameMax: { kg, source, date: todayStr() } })); setScreen(game ? "play" : "list"); }} />;
-
   const prefs = profile?.gamePrefs || {};
   const setPrefs = (gameId, patch) => setProfile(p => ({ ...p, gamePrefs: { ...(p.gamePrefs || {}), [gameId]: { ...((p.gamePrefs || {})[gameId] || {}), ...patch } } }));
+  if (screen === "setup") return <MaxSetup key={oneHand ? "one" : "both"} oneHand={oneHand} unit={unit} max={max} assessData={assessData}
+    onBack={() => setScreen("list")} onBoth={() => { setPrefs("five-birds", { hands: "both" }); setScreen(maxBoth ? "play" : "setup"); }}
+    onSave={(kg, source) => { setProfile(p => ({ ...p, [oneHand ? "gameMaxOne" : "gameMax"]: { kg, source, date: todayStr() } })); setScreen(game ? "play" : "list"); }} />;
+
   if (screen === "play" && game) return <PullCheck key={game.id} warmup={game.id === "five-birds"} onBack={() => setScreen("list")}><GamePlayer game={game} bestScores={ridgeBests(dailyData)} unit={unit} maxKg={max?.kg || 0} bestRFD={profile?.gameBestRFD || {}} bestSource={profile?.gameBestRFDSource || {}}
-    prefs={prefs[game.id] || {}} onPrefs={(patch) => setPrefs(game.id, patch)}
+    prefs={prefs[game.id] || {}} onPrefs={(patch) => { setPrefs(game.id, patch); if (patch.hands === "one" && !maxOne) setScreen("setup"); if (patch.hands === "both" && !maxBoth) setScreen("setup"); }}
     onSaveBest={(best, source) => setProfile(p => ({ ...p, gameBestRFD: { ...(p.gameBestRFD || {}), ...best }, gameBestRFDSource: { ...(p.gameBestRFDSource || {}), ...source } }))}
     onBack={() => setScreen("list")} onChangeMax={() => setScreen("setup")}
     onResult={(r) => {
@@ -51,7 +55,7 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
         const day = todayStr(), d = prev[day] || {};
         return { ...prev, [day]: { ...d, games: [...(d.games || []), r] } };
       });
-      // Ridge Runner: keep each hand's best pull speed, which sizes the rocks next time.
+      // Ridge Runner (handBest is only set by a Tindeq or a typed value): keep each hand's best pull speed, which sizes the rocks next time.
       if (r.game === "ridge-runner" && r.handBest > 0) setProfile(p => {
         const cur = p.gameBestRFD || {};
         return r.handBest > (cur[r.hand] || 0) ? { ...p, gameBestRFD: { ...cur, [r.hand]: r.handBest } } : p;
@@ -64,13 +68,13 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
       <div className="flex items-center gap-2"><Gamepad2 size={20} className="text-sky-400" /><h2 className="text-lg font-bold">Games</h2></div>
       <div className="bg-slate-800/40 border border-slate-700/30 rounded-2xl p-3 flex items-center justify-between">
         <div>
-          <div className="text-[12px] text-slate-500 uppercase tracking-wider">Your max pull</div>
+          <div className="text-[12px] text-slate-500 uppercase tracking-wider">Your max pull, both hands</div>
           <div className="text-sm font-semibold text-slate-200">{max ? `${fmt(max.kg)} · ${max.source === "tested" ? "tested" : "entered"} ${max.date}` : "Not set yet"}</div>
         </div>
         <button onClick={() => { setGame(null); setScreen("setup"); }} className="text-xs text-sky-300 font-semibold">{max ? "Change" : "Set it"}</button>
       </div>
       {GAMES.map(g => (
-        <button key={g.id} disabled={!g.ready} onClick={() => { setGame(g); setScreen(max || !g.needsMax ? "play" : "setup"); }}
+        <button key={g.id} disabled={!g.ready} onClick={() => { setGame(g); setScreen((prefs[g.id]?.hands === "one" ? maxOne : maxBoth) || !g.needsMax ? "play" : "setup"); }}
           className={`w-full text-left rounded-2xl p-4 border flex items-center justify-between ${g.ready ? "bg-gradient-to-r from-sky-500/15 to-emerald-500/10 border-sky-500/30" : "bg-slate-900/40 border-slate-800 opacity-60"}`}>
           <div>
             <div className="font-bold text-slate-100">{g.name}</div>
@@ -84,7 +88,7 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
           <div className="text-[12px] text-slate-500 uppercase tracking-wider mb-2">Recent games</div>
           {history.slice(0, 8).map((h, i) => (
             <div key={i} className="flex items-center justify-between py-1.5 border-b border-slate-800 last:border-0 text-sm">
-              <span className="text-slate-400">{new Date(h.date).toLocaleDateString("en-US", { month: "short", day: "numeric" })} · {h.game === "ridge-runner" ? `Ridge Runner${RIDGE_LEVELS[h.difficulty] ? ` · ${RIDGE_LEVELS[h.difficulty]}` : ""}${h.hand && h.hand !== "B" ? ` (${h.hand})` : ""}` : "Five Birds"}{h.live ? "" : " · simulated"}</span>
+              <span className="text-slate-400">{new Date(h.date).toLocaleDateString("en-US", { month: "short", day: "numeric" })} · {h.game === "ridge-runner" ? `Ridge Runner${RIDGE_LEVELS[h.difficulty] ? ` · ${RIDGE_LEVELS[h.difficulty]}` : ""}${h.hand && h.hand !== "B" ? ` (${h.hand})` : ""}` : `Five Birds${h.hands === "one" ? " · one hand" : ""}`}{h.live ? "" : " · simulated"}</span>
               {h.game === "ridge-runner"
                 ? <span className="font-mono font-bold text-slate-200">{h.cleared}/{h.total} · {h.bestRFD} N/s</span>
                 : <span className={`font-mono font-bold ${h.band >= 0.6 ? "text-emerald-400" : h.band >= 0.35 ? "text-amber-400" : "text-red-400"}`}>{Math.round(h.band * 100)}% in band</span>}
@@ -97,7 +101,7 @@ export function GamesView({ profile, setProfile, settings, dailyData, setDailyDa
 }
 
 // Ask for the max: type it in, or test it on the Tindeq.
-function MaxSetup({ unit, max, assessData, onBack, onSave }) {
+function MaxSetup({ oneHand, onBoth, unit, max, assessData, onBack, onSave }) {
   const [mode, setMode] = useState(null);
   const [val, setVal] = useState(max ? String(Math.round(unit === "lbs" ? max.kg * KG2LB : max.kg)) : "");
   // Best Tindeq try-hard peak from assessments, as a suggestion (stored in the user's unit).
@@ -107,14 +111,15 @@ function MaxSetup({ unit, max, assessData, onBack, onSave }) {
     <div className="space-y-4">
       <button onClick={onBack} className="flex items-center gap-1.5 text-xs text-sky-400"><ChevronLeft size={14} /> Games</button>
       <div>
-        <h2 className="text-lg font-bold">Set your max pull</h2>
-        <p className="text-sm text-slate-400 mt-1">Bird targets are a share of your max: sparrow {BIRD_PCTS[0]}% up to eagle {BIRD_PCTS[4]}%. Use the same pull you'll warm up with (same grip, one or both hands).</p>
+        <h2 className="text-lg font-bold">Set your {oneHand ? "one-hand" : "both-hands"} max</h2>
+        <p className="text-sm text-slate-400 mt-1">Bird targets are a share of your max: sparrow {BIRD_PCTS[0]}% up to eagle {BIRD_PCTS[4]}%. {oneHand ? "Both hands share this target, so use your weaker hand's best pull." : "Use the grip you'll warm up with, pulling with both hands."}</p>
       </div>
       {!mode && (
         <div className="space-y-2">
           <button onClick={() => setMode("enter")} className="w-full py-3.5 rounded-2xl bg-slate-800 border border-slate-700 font-semibold">I know my max: enter it</button>
           <button onClick={() => setMode("test")} className="w-full py-3.5 rounded-2xl bg-sky-500 text-slate-950 font-bold flex items-center justify-center gap-2"><Bluetooth size={16} /> Test it with my Tindeq</button>
-          {best > 0 && <button onClick={() => onSave(toKg(best), "assessment")} className="w-full py-2.5 text-xs text-sky-300 font-semibold">Use my best assessment pull ({Math.round(best)} {unit}, one hand)</button>}
+          {oneHand && best > 0 && <button onClick={() => onSave(toKg(best), "assessment")} className="w-full py-2.5 text-xs text-sky-300 font-semibold">Use my best assessment pull ({Math.round(best)} {unit}, one hand)</button>}
+          {oneHand && <button onClick={onBoth} className="w-full py-2.5 text-xs text-slate-400 font-semibold">Use both hands instead</button>}
         </div>
       )}
       {mode === "enter" && (
@@ -196,6 +201,7 @@ const RIDGE_LEVELS = { warmup1: "Warm-up 1", warmup2: "Warm-up 2", easy: "Easy",
 // Runs a game page and feeds it targets and live force.
 function GamePlayer({ game, bestScores, unit, maxKg, bestRFD, bestSource, prefs, onPrefs, onSaveBest, onBack, onChangeMax, onResult }) {
   const level = BIRD_LEVELS[prefs.difficulty] ? prefs.difficulty : "medium";
+  const hands = prefs.hands === "one" ? "one" : "both";
   const pcts = BIRD_LEVELS[level].pcts;
   const frame = useRef(null);
   const [live, setLive] = useState(isConnected());
@@ -204,7 +210,7 @@ function GamePlayer({ game, bestScores, unit, maxKg, bestRFD, bestSource, prefs,
   const targets = pcts.map(p => Math.round(maxKg * p) / 100);
   const post = (m) => frame.current?.contentWindow?.postMessage(m, window.location.origin);
   const sendConfig = () => {
-    post({ type: "config", targets, pcts, unit, maxKg, bestRFD, bestSource, bestScores, prefs, note: `${BIRD_LEVELS[level].label}: targets are ${pcts.join(", ")}% of your max pull (${(unit === "lbs" ? maxKg * KG2LB : maxKg).toFixed(0)} ${unit}).` });
+    post({ type: "config", targets, pcts, unit, maxKg, hands, bestRFD, bestSource, bestScores, prefs, note: `${BIRD_LEVELS[level].label}: targets are ${pcts.join(", ")}% of your max pull (${(unit === "lbs" ? maxKg * KG2LB : maxKg).toFixed(0)} ${unit}).` });
     post({ type: "source", live: isConnected() });
   };
 
@@ -224,7 +230,7 @@ function GamePlayer({ game, bestScores, unit, maxKg, bestRFD, bestSource, prefs,
   }, []);
 
   // Five Birds: re-send targets when the level changes (the game ignores it mid-warm-up).
-  useEffect(() => { if (game.id === "five-birds") sendConfig(); }, [level]);
+  useEffect(() => { if (game.id === "five-birds") sendConfig(); }, [level, hands, maxKg]);
 
   useEffect(() => {
     if (!live) return;
@@ -251,6 +257,13 @@ function GamePlayer({ game, bestScores, unit, maxKg, bestRFD, bestSource, prefs,
             : <span className="text-[12px] text-slate-500">No Bluetooth here: simulated</span>}
         </div>
       </div>
+      {game.id === "five-birds" && (
+        <div className="flex gap-1 mx-2 bg-slate-900/50 rounded-lg p-0.5">
+          {[["both", "Both hands · 4 min"], ["one", "One hand at a time · 7 min"]].map(([k, l]) => (
+            <button key={k} onClick={() => onPrefs({ hands: k })} aria-pressed={hands === k} className={`flex-1 py-1.5 rounded-md text-[12px] font-semibold ${hands === k ? "bg-slate-700 text-white" : "text-slate-400"}`}>{l}</button>
+          ))}
+        </div>
+      )}
       {game.id === "five-birds" && (
         <div className="flex gap-1 mx-2 bg-slate-900/50 rounded-lg p-0.5">
           {Object.entries(BIRD_LEVELS).map(([k, v]) => (
