@@ -1,7 +1,7 @@
 // ─── Home ───
 // The first screen: how you're doing today, big buttons to every part of Summit,
 // the headline numbers from the charts, and the friends leaderboard.
-import { ChevronRight, Sun, Plus, Mountain, Gamepad2, HeartPulse, TrendingUp, BarChart3, Users, Timer, Check } from "lucide-react";
+import { ChevronLeft, ChevronRight, Sun, Plus, Mountain, Gamepad2, HeartPulse, TrendingUp, BarChart3, Users, Timer, Check } from "lucide-react";
 import { Line, LineChart, ResponsiveContainer, YAxis } from "recharts";
 import { vsNormal } from "./stats";
 import { FriendsBoard } from "./FriendsBoard";
@@ -10,14 +10,15 @@ const DOT = { green: "bg-emerald-400", yellow: "bg-amber-400", red: "bg-red-400"
 const Label = ({ children }) => <div className="text-[12px] text-slate-500 uppercase tracking-wider">{children}</div>;
 const Box = ({ children, className = "" }) => <div className={`bg-slate-800/60 border border-slate-700/50 rounded-2xl p-4 ${className}`}>{children}</div>;
 
-export function HomeView({ go, name, readiness, wellnessTotal, wellnessCount, sessions, loadLine, totals, streak, trained7, records, isCoach, board }) {
+export function HomeView({ go, selectedDate, shiftDate, isToday, backToToday, name, readiness, wellnessTotal, wellnessCount, sessions, loadLine, totals, streak, trained7, records, isCoach, board }) {
   const hour = new Date().getHours();
   const hello = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const dayLabel = new Date(selectedDate + "T12:00:00").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
   const checked = wellnessCount === 6;
   // Before you log anything today, the latest day in the last 30 still shows your load.
   const latest = loadLine[loadLine.length - 1] || { chronic: 0 };
   const typed = sessions.filter(s => s.sessionType);
-  const logged = typed.length === 0 ? "Nothing logged yet" : typed.some(s => s.sessionType !== "Rest") ? `${typed.length} logged` : "Rest day logged";
+  const logged = typed.length === 0 ? (isToday ? "Nothing logged yet" : "Nothing logged") : typed.some(s => s.sessionType !== "Rest") ? `${typed.length} logged` : "Rest day logged";
   const tiles = [
     { l: "Climbs", d: "Log and look back", icon: Mountain, c: "text-emerald-300", on: () => go("climbs") },
     { l: "Games", d: "Tindeq warm-ups", icon: Gamepad2, c: "text-sky-300", on: () => go("games") },
@@ -29,14 +30,20 @@ export function HomeView({ go, name, readiness, wellnessTotal, wellnessCount, se
   const best = [["Boulder", records.bestBoulder], ["Sport", records.bestSport], ["Peak force", records.bestForce], ["Max hang", records.bestMaxHang && `+${records.bestMaxHang}`]].filter(([, v]) => v);
   return (
     <div className="space-y-4">
-      <div>
-        <h2 className="text-xl font-bold">{hello}{name ? `, ${name}` : ""}</h2>
-        <div className="text-sm text-slate-500">{new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</div>
+      {/* Check-in, session and readiness below follow this day */}
+      <div className="flex items-center justify-between -mx-2">
+        <button onClick={() => shiftDate(-1)} aria-label="Previous day" className="p-3 rounded-lg hover:bg-slate-800"><ChevronLeft size={22} className="text-slate-300" /></button>
+        <div className="text-center min-w-0">
+          <h2 className="text-lg font-bold truncate">{isToday ? `${hello}${name ? `, ${name}` : ""}` : dayLabel}</h2>
+          {isToday ? <div className="text-sm text-slate-500">{dayLabel}</div>
+            : <button onClick={backToToday} className="text-sm text-sky-400 font-semibold px-3 py-1">Back to today</button>}
+        </div>
+        <button onClick={() => shiftDate(1)} disabled={isToday} aria-label="Next day" className="p-3 rounded-lg hover:bg-slate-800 disabled:opacity-20"><ChevronRight size={22} className="text-slate-300" /></button>
       </div>
 
       <button onClick={() => go(checked ? "today" : "checkin")} className="w-full text-left bg-slate-800/60 border border-slate-700/50 rounded-2xl p-4 flex items-center gap-3">
         <span className={`w-3 h-3 rounded-full shrink-0 ${DOT[readiness.color] || "bg-slate-600"}`} />
-        <span className="flex-1"><Label>Readiness</Label><span className="block text-sm font-semibold text-slate-200 mt-0.5">{checked ? readiness.summary : "Check in to see how ready you are"}</span></span>
+        <span className="flex-1"><Label>Readiness</Label><span className="block text-sm font-semibold text-slate-200 mt-0.5">{checked ? readiness.summary : (isToday ? "Check in to see how ready you are" : "No full check-in that day")}</span></span>
         <ChevronRight size={18} className="text-slate-500 shrink-0" />
       </button>
 

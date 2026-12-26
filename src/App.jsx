@@ -1224,7 +1224,8 @@ export default function ClimbingTracker() {
   const [tab, setTab] = useState("home");
   const [tabOpts, setTabOpts] = useState({}); // where to land inside a tab, e.g. { section: "injury" }
   const go = (id, opts = {}) => {
-    if (id === "home" || (tab === "home" && id !== "coach")) setSelectedDate(todayStr()); // Home is always about today
+    // The day you picked carries between pages. Tapping Home while on Home, or climbing live, goes back to today.
+    if (opts.live || (id === "home" && tab === "home")) setSelectedDate(todayStr());
     setTabOpts(opts); setTab(id); window.scrollTo(0, 0);
   };
   const [selectedDate, setSelectedDate] = useState(todayStr());
@@ -2523,7 +2524,7 @@ export default function ClimbingTracker() {
           </div>
         )}
         {["checkin", "assess", "coach"].includes(tab) && <button onClick={() => go("home")} className="flex items-center gap-1 text-sm text-sky-400 font-semibold mb-3 py-1"><ChevronLeft size={16} /> Home</button>}
-        {tab === "home" && <HomeView {...{ go, readiness, wellnessTotal, wellnessCount, sessions: daySessions, isCoach: authReady && isAdmin }} name={displayName} {...homeStats}
+        {tab === "home" && <HomeView {...{ go, selectedDate, shiftDate, isToday: selectedDate === todayStr(), backToToday: () => setSelectedDate(todayStr()), readiness, wellnessTotal, wellnessCount, sessions: daySessions, isCoach: authReady && isAdmin }} name={displayName} {...homeStats}
           board={{ stats: myBoardStats, name: displayName, unit: settings.unit === "kg" ? "kg" : "lbs", isAdmin: isFullAdmin, paused: previewMode }} />}
         {tab === "checkin" && <TodayView part="checkin" onDone={() => go("home")} {...{ selectedDate, setSelectedDate, shiftDate, day, updateDay, wellnessTotal, wellnessCount, readiness, positiveCues, restPattern, loadTrajectory, deloadStatus, sessionLoad, fingerLoad, todayEWMA, settings, dailyData, daySessions, setDailyData, profile, setProfile, datesSorted, assessData, morningMarker30DayAvg }} />}
         {tab === "today" && <TodayView part="log" onCheckin={() => go("checkin")} {...{ selectedDate, setSelectedDate, shiftDate, day, updateDay, wellnessTotal, wellnessCount, readiness, positiveCues, restPattern, loadTrajectory, deloadStatus, sessionLoad, fingerLoad, todayEWMA, settings, dailyData, daySessions, setDailyData, profile, setProfile, datesSorted, assessData, morningMarker30DayAvg }} />}
