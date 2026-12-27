@@ -6,7 +6,7 @@ import { exportAllAthletes } from './exportData';
 import { TindeqCapture } from './tindeq';
 import { GamesView } from './GamesView';
 import { HomeView } from './HomeView';
-import { dayLoad, withLoad, shiftDay, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText, activeInjuries, withInjuries, boardStats } from './stats';
+import { dayLoad, ewmaLoad, loadOn, withLoad, shiftDay, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText, activeInjuries, withInjuries, boardStats } from './stats';
 import { PullingInjuries } from './safety';
 import { LiveSessionScreen, setLiveOwner, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions, readActiveLiveSession, clearActiveLiveSession, isIdle, finishSession, summarizeLiveSession, AUTOSAVED_KEY, IDLE_AUTOSAVE_MIN } from './LiveSession';
 
@@ -127,49 +127,9 @@ const fmtShort = (d) => new Date(d + "T12:00:00").toLocaleDateString("en-US", { 
 const avg = (a, b) => { const na = Number(a) || 0, nb = Number(b) || 0; if (na && nb) return (na + nb) / 2; return na || nb || 0; };
 const pctCalc = (post, bl) => (bl && post) ? Math.round((post / bl) * 100) : null;
 
-function computeEWMA(data, dates, gapDecayRanges = []) {
-  const lA = .25, lC = .069; let a = 0, c = 0, r = {};
-  const inGapRange = (dateStr) => gapDecayRanges.some(({ start, end }) => dateStr > start && dateStr < end);
-  let first = true;
-  let prevDate = null;
-  dates.forEach((d) => {
-    // Apply real decay (load=0) for any calendar day between the previous logged day and this one
-    // that falls inside a confirmed rest gap — all other gaps skip forward undisturbed, as before.
-    if (prevDate) {
-      const cursor = new Date(prevDate + 'T12:00:00');
-      cursor.setDate(cursor.getDate() + 1);
-      const endDate = new Date(d + 'T12:00:00');
-      while (cursor < endDate) {
-        const cursorStr = cursor.toISOString().slice(0, 10);
-        if (inGapRange(cursorStr)) {
-          a = (1 - lA) * a;
-          c = (1 - lC) * c;
-        }
-        cursor.setDate(cursor.getDate() + 1);
-      }
-    }
-    const l = dayLoad(data[d]);
-    if (first) { a = l * lA; c = l * lC; first = false; } else { a = lA * l + (1 - lA) * a; c = lC * l + (1 - lC) * c; }
-    r[d] = { acute: Math.round(a * 10) / 10, chronic: Math.round(c * 10) / 10, ratio: c > 0 ? Math.round(a / c * 100) / 100 : 0 };
-    prevDate = d;
-  });
-  return r;
-}
-
-function computeFingerEWMA(data, dates) {
-  const lA = .25, lC = .069; let a = 0, c = 0, r = {};
-  dates.forEach((d, i) => {
-    const sessions = data[d]?.sessions || [];
-    const l = sessions.reduce((sum, s) => {
-      if (!FINGER_SESSIONS.includes(s.sessionType) || !s.sessionDuration || !s.sessionRPE) return sum;
-      return sum + (Number(s.sessionDuration) || 0) * (Number(s.sessionRPE) || 0);
-    }, 0);
-    if (i === 0) { a = l * lA; c = l * lC; }
-    else { a = lA * l + (1 - lA) * a; c = lC * l + (1 - lC) * c; }
-    r[d] = { acute: Math.round(a * 10) / 10, chronic: Math.round(c * 10) / 10, ratio: c > 0 ? Math.round(a / c * 100) / 100 : 0 };
-  });
-  return r;
-}
+const computeEWMA = (data, dates, gapDecayRanges = []) => ewmaLoad(data, dates, dayLoad, gapDecayRanges);
+const computeFingerEWMA = (data, dates) => ewmaLoad(data, dates, (day) => (day?.sessions || []).reduce((sum, s) =>
+  FINGER_SESSIONS.includes(s.sessionType) ? sum + (Number(s.sessionDuration) || 0) * (Number(s.sessionRPE) || 0) : sum, 0));
 
 function generateSampleData() {
   const sample = { daily: {}, climbs: {}, assess: [], injury: [] };
@@ -1737,7 +1697,7 @@ export default function ClimbingTracker() {
         return total > 0 ? { onWall: Math.round(onWall / total * 100), offWall: Math.round(offWall / total * 100) } : null;
       })()
     : weekOnOffSplit, [previewMode, sampleData, weekOnOffSplit]);
-  const todayEWMA = ewmaData[selectedDate] || { acute: 0, chronic: 0, ratio: 0 };
+  const todayEWMA = loadOn(ewmaData, selectedDate);
 
   const openInjuries = useMemo(() => activeInjuries(injuryData, selectedDate, injuryCondName, maxPainOfEntry), [injuryData, selectedDate]);
   // For the reminder before hard pulls: today's injuries, whichever day is on screen, and milder pain too.
@@ -2126,8 +2086,7 @@ export default function ClimbingTracker() {
     const onTrack = projectedWeekLoad >= deloadTargetLow && projectedWeekLoad <= deloadTargetHigh;
     const overTarget = projectedWeekLoad > deloadTargetHigh;
 
-    const chronicLoad = ewmaData[selectedDate]?.chronic || 0;
-    const ratio = ewmaData[selectedDate]?.ratio || 0;
+    const { chronic: chronicLoad, ratio } = loadOn(ewmaData, selectedDate);
     const deloadLabel = ratio < 0.6 ? 'Full deload'
       : ratio < 0.8 ? 'Moderate deload'
       : ratio <= 1.0 ? 'Light week'
@@ -2945,6 +2904,7 @@ function TodayView({ part, onDone, onCheckin, selectedDate, setSelectedDate, shi
             ))}
           </div>
           <div className="text-[12px] text-slate-600 mt-1.5 text-center">Average daily load (minutes × effort)</div>
+          {todayEWMA.held && <div className="text-[12px] text-slate-400 mt-1 text-center">Carried over from your last logged day. Updates when you log a workout or tap Rest Day.</div>}
         </div>}
       </Card>}
       {true && <>

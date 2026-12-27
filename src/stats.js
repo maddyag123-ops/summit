@@ -18,6 +18,33 @@ export function dayLoad(day) {
     : (day.sessionDuration || day.sessionRPE) ? [day] : []; // oldest format: one session on the day itself
   return sessions.reduce((sum, s) => s.sessionType === "Rest" ? sum : sum + num(s.sessionDuration) * num(s.sessionRPE), 0);
 }
+// Do we know this day's load? Only once a workout has its time and effort, or Rest is chosen.
+// A check-in alone, or a half-filled workout, says nothing about load.
+export const loadKnown = (day) => dayLoad(day) > 0 || (day?.sessions?.length ? day.sessions : [day]).some(s => s?.sessionType === "Rest");
+
+// 7-day and 28-day exponentially weighted averages (weight = 2 / (days + 1)), by date.
+// A day whose load isn't known carries the previous day's numbers forward instead of counting
+// as zero. Days inside a break the athlete confirmed as rest do count as zero.
+export function ewmaLoad(data, dates, loadOf = dayLoad, restRanges = []) {
+  const A = 0.25, C = 0.069, out = {};
+  const resting = (d) => restRanges.some(({ start, end }) => d > start && d < end);
+  let a = 0, c = 0, prev = null;
+  const add = (load) => { a = A * load + (1 - A) * a; c = C * load + (1 - C) * c; };
+  dates.forEach(d => {
+    if (prev && restRanges.length) for (let x = shiftDay(prev, 1); x < d; x = shiftDay(x, 1)) if (resting(x)) add(0);
+    const known = loadKnown(data[d]) || resting(d);
+    if (known) add(loadOf(data[d]));
+    out[d] = { acute: Math.round(a * 10) / 10, chronic: Math.round(c * 10) / 10, ratio: c > 0 ? Math.round(a / c * 100) / 100 : 0, ...(known ? {} : { held: true }) };
+    prev = d;
+  });
+  return out;
+}
+// Load as it stands on any date: that day's, or carried over from the latest day before it.
+export function loadOn(ewma, date) {
+  if (ewma[date]) return ewma[date];
+  const last = Object.keys(ewma).filter(d => d < date).sort().pop();
+  return last ? { ...ewma[last], held: true } : { acute: 0, chronic: 0, ratio: 0 };
+}
 export const withLoad = (day) => ({ ...day, sessionLoad: dayLoad(day) });
 
 const WELLNESS_KEYS = ["sleepQuality", "sleepDuration", "soreness", "fingerSoreness", "stress", "motivation"];

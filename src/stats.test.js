@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dayLoad, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText, activeInjuries, withInjuries, ridgeBests, anonymiser, boardStats, rankBoard, BOARDS } from "./stats.js";
+import { dayLoad, ewmaLoad, loadOn, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText, activeInjuries, withInjuries, ridgeBests, anonymiser, boardStats, rankBoard, BOARDS } from "./stats.js";
 
 const boulder = (min, rpe) => ({ sessionType: "Bouldering — Power", sessionDuration: String(min), sessionRPE: String(rpe) });
 const rest = { sessionType: "Rest" };
@@ -89,4 +89,23 @@ test("leaderboard scores: Tindeq only, one hand, in kg", () => {
 test("leaderboard ranking: ties share a place, no score comes last", () => {
   const r = rankBoard([{ n: "a", stats: {} }, { n: "b", stats: { maxPullKg: 40 } }, { n: "c", stats: { maxPullKg: 50 } }, { n: "d", stats: { maxPullKg: 50 } }], BOARDS[0]);
   assert.deepEqual(r.map(x => [x.n, x.place]), [["c", 1], ["d", 1], ["b", 3], ["a", undefined]]);
+});
+
+test("load carries over until a workout or rest is logged", () => {
+  const base = { "2026-12-01": { sessions: [boulder(60, 5)] }, "2026-12-02": { sessions: [boulder(90, 7)] } };
+  const on = (day) => { const data = { ...base, ...(day ? { "2026-12-03": day } : {}) }; return loadOn(ewmaLoad(data, Object.keys(data).sort()), "2026-12-03"); };
+  const before = loadOn(ewmaLoad(base, Object.keys(base)), "2026-12-02");
+  const same = { ...before, held: true };
+  assert.equal(before.held, undefined);
+  assert.deepEqual(on(null), same);                                                   // nothing entered
+  assert.deepEqual(on({ sleepQuality: "8", sessions: [{ sessionType: "" }] }), same); // check-in only
+  assert.deepEqual(on({ sessions: [{ sessionType: "Bouldering — Power" }] }), same);  // no time or effort yet
+  assert.ok(on({ sessions: [rest] }).acute < before.acute);                           // rest lowers it
+  assert.ok(on({ sessions: [boulder(120, 9)] }).acute > before.acute);                // a workout changes it
+  assert.equal(on({ sessions: [rest] }).held, undefined);
+});
+test("a break confirmed as rest still brings load down", () => {
+  const data = { "2026-12-01": { sessions: [boulder(60, 5)] }, "2026-12-10": { sessions: [rest] } };
+  const dates = Object.keys(data), end = (r) => ewmaLoad(data, dates, dayLoad, r)["2026-12-10"].acute;
+  assert.ok(end([{ start: "2026-12-01", end: "2026-12-10" }]) < end([]) / 5);
 });
