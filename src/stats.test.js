@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dayLoad, ewmaLoad, loadOn, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText, activeInjuries, withInjuries, ridgeBests, anonymiser, boardStats, rankBoard, BOARDS } from "./stats.js";
+import { dayLoad, ewmaLoad, loadOn, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, fmtRatio, vsUsual, usualText, activeInjuries, withInjuries, ridgeBests, anonymiser, boardStats, rankBoard, BOARDS } from "./stats.js";
 
 const boulder = (min, rpe) => ({ sessionType: "Bouldering — Power", sessionDuration: String(min), sessionRPE: String(rpe) });
 const rest = { sessionType: "Rest" };
@@ -42,7 +42,7 @@ test("hand-typed running counts aren't added twice", () => {
   assert.equal(u[0].tries, 2);
 });
 test("wording", () => {
-  assert.equal(vsNormal(1.08), "+8%"); assert.equal(vsNormal(0.9), "−10%"); assert.equal(vsNormal(1), "same"); assert.equal(vsNormal(0), "—");
+  assert.equal(fmtRatio(1.1), "1.10"); assert.equal(fmtRatio(0), "—"); assert.equal(vsUsual(1.08), "8% more than usual"); assert.equal(vsUsual(0.9), "10% less than usual"); assert.equal(vsUsual(1), "the same as usual");
   assert.equal(usualText({ label: "Stress", arrow: "↓", z: 1.5 }), "Stress much lower than usual");
 });
 

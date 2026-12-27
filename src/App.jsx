@@ -6,7 +6,8 @@ import { exportAllAthletes } from './exportData';
 import { TindeqCapture } from './tindeq';
 import { GamesView } from './GamesView';
 import { HomeView } from './HomeView';
-import { dayLoad, ewmaLoad, loadOn, withLoad, shiftDay, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, vsNormal, usualText, activeInjuries, withInjuries, boardStats } from './stats';
+import { RatioInfo } from './RatioInfo';
+import { dayLoad, ewmaLoad, loadOn, withLoad, shiftDay, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, fmtRatio, usualText, activeInjuries, withInjuries, boardStats } from './stats';
 import { PullingInjuries } from './safety';
 import { LiveSessionScreen, setLiveOwner, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions, readActiveLiveSession, clearActiveLiveSession, isIdle, finishSession, summarizeLiveSession, AUTOSAVED_KEY, IDLE_AUTOSAVE_MIN } from './LiveSession';
 
@@ -2552,7 +2553,7 @@ function nudgeVariants({ profile, assessData, settings }) {
   return {
     'rest-high-load': [
       { text: `Load has been running hot for several days. Full rest today lets adaptation catch up. Aim for ${Math.round(bwKg * 1.6)}g (1.6g/kg × ${Math.round(bwKg)}kg) protein today to support tissue repair.${bwSource}`, citation: 'Morton et al. (2018), Br J Sports Med' },
-      { text: `Your recent load is well above your normal, and several things are worse than usual. A rest day now returns more than another session. Target ${Math.round(bwKg * 1.6)}g (1.6g/kg × ${Math.round(bwKg)}kg) protein distributed across meals today.${bwSource}`, citation: 'Morton et al. (2018), Br J Sports Med' },
+      { text: `Your recent load is well above your 28-day average, and several things are worse than usual. A rest day now returns more than another session. Target ${Math.round(bwKg * 1.6)}g (1.6g/kg × ${Math.round(bwKg)}kg) protein distributed across meals today.${bwSource}`, citation: 'Morton et al. (2018), Br J Sports Med' },
     ],
     'hydration-hot-conditions': [
       { text: `Hot conditions flagged. Daily fluid baseline: ${hydrationBaseline}ml (${Math.round(bwKg)}kg × ${mlPerKg}ml/kg). Add 500–750ml per hour of climbing on top of that.${bwSource}`, citation: 'Sawka et al. (2007), Med Sci Sports Ex' },
@@ -2567,7 +2568,7 @@ function nudgeVariants({ profile, assessData, settings }) {
       { text: `Don't let protein intake drop on rest days — connective tissue repair is most active now. ${Math.round(bwKg * 0.4)}g (0.4g/kg × ${Math.round(bwKg)}kg) per meal is the target dose.${bwSource}`, citation: 'Stokes et al. (2018), Nutrients' },
     ],
     'rest-deload': [
-      { text: `Load is below your normal. Good time to catch up on sleep debt and keep protein consistent at ${Math.round(bwKg * 1.6)}g (1.6g/kg × ${Math.round(bwKg)}kg) daily.${bwSource}`, citation: 'Watson (2017), Curr Sports Med Reports' },
+      { text: `Load is below your 28-day average. Good time to catch up on sleep debt and keep protein consistent at ${Math.round(bwKg * 1.6)}g (1.6g/kg × ${Math.round(bwKg)}kg) daily.${bwSource}`, citation: 'Watson (2017), Curr Sports Med Reports' },
       { text: `You're in a lighter load phase. Prioritise 8–9h sleep and consistent protein (${Math.round(bwKg * 1.6)}g/day, 1.6g/kg × ${Math.round(bwKg)}kg) — deload weeks are where training blocks are consolidated.${bwSource}`, citation: 'Watson (2017), Curr Sports Med Reports' },
     ],
     'rest-low-sleep': [
@@ -2577,8 +2578,8 @@ function nudgeVariants({ profile, assessData, settings }) {
     // The old carb tip gave an hourly recovery rate (1.0–1.2 g/kg/h) as a whole day's target,
     // several times too low. Removed until it's rewritten from daily guidelines.
     'hydration-load-spike': [
-      { text: `Training load is above your normal. Daily fluid target: ${hydrationBaseline}ml (${Math.round(bwKg)}kg × ${mlPerKg}ml/kg) minimum.${bwSource}`, citation: 'Sawka et al. (2007), Med Sci Sports Ex' },
-      { text: `Load is above your normal. Keep fluid intake at ${hydrationBaseline}ml/day (${Math.round(bwKg)}kg × ${mlPerKg}ml/kg) — don't let hydration stay flat while volume climbs.${bwSource}`, citation: 'Judelson et al. (2007), Sports Medicine' },
+      { text: `Training load is above your 28-day average. Daily fluid target: ${hydrationBaseline}ml (${Math.round(bwKg)}kg × ${mlPerKg}ml/kg) minimum.${bwSource}`, citation: 'Sawka et al. (2007), Med Sci Sports Ex' },
+      { text: `Load is above your 28-day average. Keep fluid intake at ${hydrationBaseline}ml/day (${Math.round(bwKg)}kg × ${mlPerKg}ml/kg) — don't let hydration stay flat while volume climbs.${bwSource}`, citation: 'Judelson et al. (2007), Sports Medicine' },
     ],
   };
 }
@@ -2776,11 +2777,11 @@ function TodayView({ part, onDone, onCheckin, selectedDate, setSelectedDate, shi
               <div className="text-[12px] text-slate-400 font-semibold mb-1">What to aim for this week:</div>
               <div className="flex justify-between text-xs">
                 <span className="text-slate-400">Full deload</span>
-                <span className="text-slate-300">under 60% of normal · about {Math.round(deloadStatus.chronicLoad * 0.6 * 7)} or less</span>
+                <span className="text-slate-300">under 60% of your 28-day avg · about {Math.round(deloadStatus.chronicLoad * 0.6 * 7)} or less</span>
               </div>
               <div className="flex justify-between text-xs">
                 <span className="text-slate-400">Moderate deload</span>
-                <span className="text-slate-300">60–80% of normal · about {Math.round(deloadStatus.chronicLoad * 0.6 * 7)}–{Math.round(deloadStatus.chronicLoad * 0.8 * 7)}</span>
+                <span className="text-slate-300">60–80% of your 28-day avg · about {Math.round(deloadStatus.chronicLoad * 0.6 * 7)}–{Math.round(deloadStatus.chronicLoad * 0.8 * 7)}</span>
               </div>
               <div className="pt-1.5 border-t border-slate-700/30 space-y-1">
                 <div className="flex justify-between text-xs">
@@ -2815,14 +2816,14 @@ function TodayView({ part, onDone, onCheckin, selectedDate, setSelectedDate, shi
             </div>
             <div className="bg-slate-900/40 rounded-lg p-2.5 space-y-1.5">
               <div className="flex justify-between text-xs">
-                <span className="text-slate-400">Recent load vs your normal</span>
+                <span className="text-slate-400">Ratio <RatioInfo load={deloadStatus} /></span>
                 <span className={`font-mono font-bold ${
                   deloadStatus.ratio < 0.6 ? 'text-emerald-400' :
                   deloadStatus.ratio < 0.8 ? 'text-sky-400' :
                   deloadStatus.ratio <= 1.0 ? 'text-amber-400' :
                   'text-red-400'
                 }`}>
-                  {vsNormal(deloadStatus.ratio)}
+                  {fmtRatio(deloadStatus.ratio)}
                   {deloadStatus.deloadLabel && (
                     <span className="text-slate-500 font-normal ml-1.5">({deloadStatus.deloadLabel})</span>
                   )}
@@ -2899,11 +2900,11 @@ function TodayView({ part, onDone, onCheckin, selectedDate, setSelectedDate, shi
         )}
         {todayEWMA.chronic > 0 && <div className="mt-3 pt-3 border-t border-slate-700/30">
           <div className="grid grid-cols-3 gap-2 text-center">
-            {[["This week", Math.round(todayEWMA.acute), "text-sky-400"], ["Your normal", Math.round(todayEWMA.chronic), "text-slate-300"], ["Difference", vsNormal(todayEWMA.ratio), "text-slate-200"]].map(([l, v, c]) => (
-              <div key={l}><div className="text-[12px] text-slate-500">{l}</div><div className={`font-mono font-bold text-sm ${c}`}>{v}</div></div>
+            {[["Last 7 days", Math.round(todayEWMA.acute), "text-sky-400"], ["28-day avg", Math.round(todayEWMA.chronic), "text-slate-300"], ["Ratio", fmtRatio(todayEWMA.ratio), "text-slate-200"]].map(([l, v, c]) => (
+              <div key={l}><div className="text-[12px] text-slate-500">{l}{l === "Ratio" && <> <RatioInfo load={todayEWMA} /></>}</div><div className={`font-mono font-bold text-sm ${c}`}>{v}</div></div>
             ))}
           </div>
-          <div className="text-[12px] text-slate-600 mt-1.5 text-center">Average daily load (minutes × effort)</div>
+          <div className="text-[12px] text-slate-600 mt-1.5 text-center">Load per day (minutes × effort)</div>
           {todayEWMA.held && <div className="text-[12px] text-slate-400 mt-1 text-center">Carried over from your last logged day. Updates when you log a workout or tap Rest Day.</div>}
         </div>}
       </Card>}
@@ -4105,7 +4106,7 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
       {view === "timeline" && <>
         {conditions.length === 0 && <Card><div className="text-center text-slate-500 py-6 text-sm">No conditions tracked yet.<div className="text-[12px] text-slate-600 mt-2">Add a condition name to entries to track them over time.</div></div></Card>}
         {conditions.length > 0 && <div className="flex gap-1 bg-slate-900/50 rounded-lg p-0.5 border border-slate-700/40">
-          {[{ id: "load", label: "vs Your Normal Load" }, { id: "rpe", label: "vs Session RPE" }].map(opt => (
+          {[{ id: "load", label: "vs 28-day avg load" }, { id: "rpe", label: "vs Session RPE" }].map(opt => (
             <button key={opt.id} onClick={() => setChartAxis(opt.id)}
               className={`flex-1 py-1.5 px-2 rounded-md text-[12px] font-semibold transition-all ${chartAxis === opt.id ? "bg-sky-500/20 text-sky-300 border border-sky-500/30" : "text-slate-500 hover:text-slate-300"}`}>{opt.label}</button>
           ))}
@@ -4160,7 +4161,7 @@ function InjuryView({ injuryData, setInjuryData, dailyData, ewmaData, datesSorte
           chartData.sort((a, b) => a.date.localeCompare(b.date));
           const trendColor = cond.trend < 0 ? "text-emerald-400" : cond.trend > 0 ? "text-red-400" : "text-slate-400";
           const trendArrow = cond.trend < 0 ? "↓" : cond.trend > 0 ? "↑" : "→";
-          const secondaryLabel = chartAxis === "load" ? "Your normal load" : "Session RPE";
+          const secondaryLabel = chartAxis === "load" ? "28-day avg load" : "Session RPE";
           const lastEntry = cond.entries[cond.entries.length - 1];
           return <Card key={cond.name} className={cond.resolved ? "opacity-60" : ""}>
             <div className="flex items-center justify-between mb-3">
@@ -4253,7 +4254,7 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
     d,
     acute: ewmaData[d]?.acute || 0,
     chronic: ewmaData[d]?.chronic || 0,
-    vsNormal: Math.round((ewmaData[d]?.ratio || 0) * 100),
+    ratio: ewmaData[d]?.ratio || 0,
     fingerAcute: fingerEWMAData[d]?.acute || 0,
     fingerChronic: fingerEWMAData[d]?.chronic || 0,
   }))), [rangeDates, ewmaData, fingerEWMAData]);
@@ -4318,7 +4319,7 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
       <LiveSessionsCard climbData={climbData} />
       <div className="flex gap-1 bg-slate-900/50 rounded-xl p-1 flex-wrap">{tabs.map(t => <button key={t.id} onClick={() => setChart(t.id)} className={`flex-1 py-2 rounded-lg text-[12px] font-semibold transition-all min-w-0 ${chart === t.id ? "bg-slate-700/60 text-white" : "text-slate-500 hover:text-slate-300"}`}>{t.l}</button>)}</div>
       <Card className="p-3">
-        {chart === "ewma" && <>{ewmaCD.length > 1 ? <><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">This week's load vs your normal</div><ResponsiveContainer width="100%" height={240}><LineChart data={ewmaCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis {...timeAxis} /><YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} /><Legend wrapperStyle={{ fontSize: 11, cursor: 'pointer' }} onClick={(e) => toggleLine(e.dataKey)} formatter={(value, entry) => (<span style={{ color: hiddenLines[entry.dataKey] ? '#64748b' : entry.color, textDecoration: hiddenLines[entry.dataKey] ? 'line-through' : 'none' }}>{value}</span>)} /><Line type="monotone" dataKey="acute" stroke="#38bdf8" strokeWidth={2} dot={soloDot} hide={hiddenLines['acute']} name="This week" /><Line type="monotone" dataKey="chronic" stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 5" dot={soloDot} hide={hiddenLines['chronic']} name="Your normal" /><Line type="monotone" dataKey="fingerAcute" stroke="#FBBF24" strokeWidth={1.5} strokeDasharray="4 4" dot={soloDot} hide={hiddenLines['fingerAcute']} name="Fingers: this week" /><Line type="monotone" dataKey="fingerChronic" stroke="#F59E0B" strokeWidth={1} strokeDasharray="4 4" dot={soloDot} hide={hiddenLines['fingerChronic']} name="Fingers: normal" /></LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log 2+ days</div>}</>}
+        {chart === "ewma" && <>{ewmaCD.length > 1 ? <><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Load: last 7 days and 28-day avg</div><ResponsiveContainer width="100%" height={240}><LineChart data={ewmaCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis {...timeAxis} /><YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} /><Legend wrapperStyle={{ fontSize: 11, cursor: 'pointer' }} onClick={(e) => toggleLine(e.dataKey)} formatter={(value, entry) => (<span style={{ color: hiddenLines[entry.dataKey] ? '#64748b' : entry.color, textDecoration: hiddenLines[entry.dataKey] ? 'line-through' : 'none' }}>{value}</span>)} /><Line type="monotone" dataKey="acute" stroke="#38bdf8" strokeWidth={2} dot={soloDot} hide={hiddenLines['acute']} name="Last 7 days" /><Line type="monotone" dataKey="chronic" stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 5" dot={soloDot} hide={hiddenLines['chronic']} name="28-day avg" /><Line type="monotone" dataKey="fingerAcute" stroke="#FBBF24" strokeWidth={1.5} strokeDasharray="4 4" dot={soloDot} hide={hiddenLines['fingerAcute']} name="Fingers: last 7 days" /><Line type="monotone" dataKey="fingerChronic" stroke="#F59E0B" strokeWidth={1} strokeDasharray="4 4" dot={soloDot} hide={hiddenLines['fingerChronic']} name="Fingers: 28-day avg" /></LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log 2+ days</div>}</>}
         {chart === "wellness" && <>{wellCD.length > 1 ? <><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Daily Wellness (/60)</div><ResponsiveContainer width="100%" height={240}><LineChart data={wellCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis {...timeAxis} /><YAxis domain={[0, 60]} tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} /><Line type="monotone" dataKey="wellness" stroke="#22c55e" strokeWidth={2} dot={soloDot} /></LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log wellness</div>}</>}
         {chart === "force" && <>{forceCD.length > 1 ? <><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Daily strength: left, right and average</div><ResponsiveContainer width="100%" height={280}><LineChart data={forceCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis {...timeAxis} /><YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} /><Legend wrapperStyle={{ fontSize: 11 }} />{forceCD.some(d => d.tindeqL) && <Line type="monotone" dataKey="tindeqL" stroke="#38bdf8" strokeWidth={1.5} dot={soloDot} name="Tindeq L" />}{forceCD.some(d => d.tindeqR) && <Line type="monotone" dataKey="tindeqR" stroke="#0ea5e9" strokeWidth={1.5} dot={soloDot} name="Tindeq R" />}{forceCD.some(d => d.tindeqAvg) && <Line type="monotone" dataKey="tindeqAvg" stroke="#7dd3fc" strokeWidth={2} strokeDasharray="6 3" dot={soloDot} name="Tindeq Avg" />}{forceCD.some(d => d.gripL) && <Line type="monotone" dataKey="gripL" stroke="#a78bfa" strokeWidth={1.5} dot={soloDot} name="Grip L" />}{forceCD.some(d => d.gripR) && <Line type="monotone" dataKey="gripR" stroke="#8b5cf6" strokeWidth={1.5} dot={soloDot} name="Grip R" />}{forceCD.some(d => d.gripAvg) && <Line type="monotone" dataKey="gripAvg" stroke="#c4b5fd" strokeWidth={2} strokeDasharray="6 3" dot={soloDot} name="Grip Avg" />}</LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">Log force</div>}
           {forceComparisonData.length > 0 && <div className="mt-4 pt-4 border-t border-slate-800/50">
@@ -4341,7 +4342,7 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
         {chart === "grade" && <>{gradeAttCD.length > 0 ? <><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Tries to send, by grade</div><ResponsiveContainer width="100%" height={240}><BarChart data={gradeAttCD} margin={{ top: 5, right: 5, bottom: 5, left: -10 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis dataKey="grade" tick={{ fill: "#94a3b8", fontSize: 11 }} /><YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} formatter={(v, n, p) => [`${v} ${v === 1 ? "try" : "tries"}`, p.payload.route]} /><Bar dataKey="attempts" radius={[4, 4, 0, 0]}>{gradeAttCD.map((e, i) => <Cell key={i} fill={e.attempts <= 1 ? "#22c55e" : e.attempts <= 3 ? "#38bdf8" : e.attempts <= 5 ? "#f59e0b" : "#ef4444"} />)}</Bar></BarChart></ResponsiveContainer><div className="flex gap-3 mt-2 text-[12px] text-slate-500 justify-center flex-wrap"><span><span className="inline-block w-2 h-2 rounded-full bg-emerald-500 mr-1" />First try</span><span><span className="inline-block w-2 h-2 rounded-full bg-sky-500 mr-1" />2-3</span><span><span className="inline-block w-2 h-2 rounded-full bg-amber-500 mr-1" />4-5</span><span><span className="inline-block w-2 h-2 rounded-full bg-red-500 mr-1" />6+</span></div></> : <div className="text-center text-slate-600 py-12 text-sm">Log a send to see this</div>}</>}
         {chart === "assess" && <>{assessCD.length > 1 ? <><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Assessment Trends</div><ResponsiveContainer width="100%" height={240}><LineChart data={assessCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis dataKey="date" tick={{ fill: "#94a3b8", fontSize: 11 }} /><YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} /><Legend wrapperStyle={{ fontSize: 11 }} />{assessCD.some(d => d.maxHang) && <Line type="monotone" dataKey="maxHang" stroke="#22c55e" strokeWidth={2} dot={{ r: 4 }} name="Max Hang" />}{assessCD.some(d => d.peakForce) && <Line type="monotone" dataKey="peakForce" stroke="#38bdf8" strokeWidth={2} dot={{ r: 4 }} name="Peak Force (avg)" />}{assessCD.some(d => d.critForce) && <Line type="monotone" dataKey="critForce" stroke="#a78bfa" strokeWidth={2} dot={{ r: 4 }} name="Critical Force" />}</LineChart></ResponsiveContainer></> : <div className="text-center text-slate-600 py-12 text-sm">{assessCD.length === 1 ? "Need 2+ assessments" : "Log assessments"}</div>}</>}
       </Card>
-      {ewmaCD.length > 1 && <Card className="p-3"><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Recent load as % of your normal</div><ResponsiveContainer width="100%" height={160}><LineChart data={ewmaCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis {...timeAxis} /><YAxis domain={[0, dataMax => Math.max(200, dataMax)]} unit="%" tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} /><ReferenceLine y={100} stroke="#94a3b8" strokeDasharray="4 4" /><Line type="monotone" dataKey="vsNormal" name="% of normal" stroke="#38bdf8" strokeWidth={2} dot={soloDot} /></LineChart></ResponsiveContainer><div className="mt-2 text-[12px] text-slate-500 text-center">100% is your own average over recent weeks. It shows change, not injury risk.</div></Card>}
+      {ewmaCD.length > 1 && <Card className="p-3"><div className="text-[12px] text-slate-500 uppercase tracking-wider mb-3">Ratio <RatioInfo load={loadOn(ewmaData, todayStr())} /></div><ResponsiveContainer width="100%" height={160}><LineChart data={ewmaCD} margin={{ top: 5, right: 5, bottom: 5, left: -15 }}><CartesianGrid strokeDasharray="3 3" stroke="#1e293b" /><XAxis {...timeAxis} /><YAxis domain={[0, dataMax => Math.max(2, dataMax)]} tick={{ fill: "#94a3b8", fontSize: 11 }} /><Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} /><ReferenceLine y={1} stroke="#94a3b8" strokeDasharray="4 4" /><Line type="monotone" dataKey="ratio" name="Ratio" stroke="#38bdf8" strokeWidth={2} dot={soloDot} /></LineChart></ResponsiveContainer><div className="mt-2 text-[12px] text-slate-500 text-center">1.0 is the same as usual. It shows change, not injury risk.</div></Card>}
     </div>
   );
 }
@@ -4544,7 +4545,7 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
 
       <div className="grid grid-cols-3 gap-2">
         <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Wellness</div><div className="text-lg font-bold text-emerald-400 font-mono">{lastWellness.length === 6 ? wellnessTotal : "—"}<span className="text-xs text-slate-600">/60</span></div></Card>
-        <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Load vs normal</div><div className="text-lg font-bold font-mono text-slate-200">{vsNormal(lastEWMA?.ratio)}</div></Card>
+        <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Load ratio</div><div className="text-lg font-bold font-mono text-slate-200">{fmtRatio(lastEWMA?.ratio)}</div></Card>
         <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Last Active</div><div className="text-sm font-bold text-slate-300">{lastDate ? fmtShort(lastDate) : "—"}</div></Card>
       </div>
 
@@ -4566,8 +4567,8 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
             <XAxis {...timeAxis} />
             <YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} />
             <Tooltip contentStyle={ttStyle} labelFormatter={fmtTime} />
-            <Line type="monotone" dataKey="acute" stroke="#38bdf8" strokeWidth={2} dot={soloDot} name="This week" />
-            <Line type="monotone" dataKey="chronic" stroke="#94a3b8" strokeWidth={1.5} strokeDasharray="5 5" dot={soloDot} name="Your normal" />
+            <Line type="monotone" dataKey="acute" stroke="#38bdf8" strokeWidth={2} dot={soloDot} name="Last 7 days" />
+            <Line type="monotone" dataKey="chronic" stroke="#94a3b8" strokeWidth={1.5} strokeDasharray="5 5" dot={soloDot} name="28-day avg" />
           </LineChart>
         </ResponsiveContainer>
       </Card>}
@@ -4625,7 +4626,7 @@ function CoachUserCard({ userId, username, isSelf, onDrillDown }) {
             <div className="flex gap-3 text-[12px] text-slate-500 mt-0.5">
               <span>{summary.dates} days</span>
               <span>{summary.totalClimbs} climbs</span>
-              {summary.ratio && <span>Load {vsNormal(summary.ratio)} vs normal</span>}
+              {summary.ratio && <span>Load ratio {fmtRatio(summary.ratio)}</span>}
               {summary.lastDate && <span>Last: {fmtShort(summary.lastDate)}</span>}
             </div>
           ) : <div className="text-[12px] text-slate-600 mt-0.5">Loading...</div>}

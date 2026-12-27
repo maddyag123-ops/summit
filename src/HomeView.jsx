@@ -3,7 +3,8 @@
 // the headline numbers from the charts, and the friends leaderboard.
 import { ChevronLeft, ChevronRight, Sun, Plus, Mountain, Gamepad2, HeartPulse, TrendingUp, BarChart3, Users, Timer, Check } from "lucide-react";
 import { Line, LineChart, ResponsiveContainer, YAxis } from "recharts";
-import { vsNormal } from "./stats";
+import { fmtRatio, vsUsual } from "./stats";
+import { RatioInfo } from "./RatioInfo";
 import { FriendsBoard } from "./FriendsBoard";
 
 const DOT = { green: "bg-emerald-400", yellow: "bg-amber-400", red: "bg-red-400" };
@@ -78,13 +79,13 @@ export function HomeView({ go, selectedDate, shiftDate, isToday, backToToday, na
       <Box>
         <div className="flex items-center justify-between"><Label>Training load</Label><button onClick={() => go("dashboard")} className="text-xs text-sky-400 font-semibold py-1">All charts</button></div>
         {latest.chronic > 0 ? <>
-          <div className="flex items-baseline gap-2 mt-1"><span className="text-2xl font-bold font-mono text-slate-100">{vsNormal(latest.ratio)}</span><span className="text-xs text-slate-500">this week compared with your normal</span></div>
+          <div className="flex items-baseline gap-2 mt-1"><span className="text-2xl font-bold font-mono text-slate-100">{fmtRatio(latest.ratio)}</span><span className="text-xs text-slate-400">Ratio <RatioInfo load={latest} /> <span className="ml-1">{vsUsual(latest.ratio)}</span></span></div>
           {loadLine.length > 1 && <div className="h-20 mt-2" aria-hidden="true"><ResponsiveContainer width="100%" height="100%"><LineChart data={loadLine} margin={{ top: 4, right: 2, bottom: 2, left: 2 }}>
             <YAxis hide domain={[0, "dataMax"]} />
             <Line dataKey="chronic" stroke="#64748b" strokeDasharray="4 4" strokeWidth={2} dot={false} isAnimationActive={false} />
             <Line dataKey="acute" stroke="#38bdf8" strokeWidth={2.5} dot={false} isAnimationActive={false} />
           </LineChart></ResponsiveContainer></div>}
-          <div className="flex gap-4 text-[12px] text-slate-500 mt-1"><span><span className="text-sky-400 font-bold">━</span> This week</span><span><span className="font-bold">╍</span> Your normal</span><span className="ml-auto">Last 30 days</span></div>
+          <div className="flex gap-4 text-[12px] text-slate-500 mt-1"><span><span className="text-sky-400 font-bold">━</span> Last 7 days</span><span><span className="font-bold">╍</span> 28-day avg</span><span className="ml-auto">Past 30 days</span></div>
         </> : <p className="text-sm text-slate-400 mt-1">Log a few sessions and your load will show here.</p>}
         <div className="grid grid-cols-4 gap-2 text-center mt-3 pt-3 border-t border-slate-700/40">
           {[["Trained", `${trained7}/7`, "last 7 days"], ["Streak", `${streak}d`, "logging"], ["Climbs", totals.climbs, "all time"], ["Sends", totals.sends, "all time"]].map(([l, v, s]) => (

@@ -119,11 +119,11 @@ export function climbTotals(climbData) {
   return { climbs: u.length, sends: u.filter(c => c.sent).length, tries: u.reduce((a, c) => a + c.tries, 0) };
 }
 
-// Recent load against the athlete's own normal, as a signed percentage.
-export const vsNormal = (ratio) => {
-  if (!ratio) return "—";
+// The load ratio: last 7 days ÷ 28-day average. 1.00 is the same as usual.
+export const fmtRatio = (ratio) => ratio ? ratio.toFixed(2) : "—";
+export const vsUsual = (ratio) => {
   const p = Math.round((ratio - 1) * 100);
-  return p === 0 ? "same" : `${p > 0 ? "+" : "−"}${Math.abs(p)}%`;
+  return p === 0 ? "the same as usual" : `${Math.abs(p)}% ${p > 0 ? "more" : "less"} than usual`;
 };
 
 // "much higher than usual" instead of "↑↑ (+1.6 SD)".
