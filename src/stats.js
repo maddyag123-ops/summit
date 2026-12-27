@@ -28,13 +28,18 @@ export const loadKnown = (day) => dayLoad(day) > 0 || (day?.sessions?.length ? d
 export function ewmaLoad(data, dates, loadOf = dayLoad, restRanges = []) {
   const A = 0.25, C = 0.069, out = {};
   const resting = (d) => restRanges.some(({ start, end }) => d > start && d < end);
-  let a = 0, c = 0, prev = null;
-  const add = (load) => { a = A * load + (1 - A) * a; c = C * load + (1 - C) * c; };
+  let a = 0, c = 0, n = 0, prev = null;
+  const add = (load) => { a = A * load + (1 - A) * a; c = C * load + (1 - C) * c; n++; };
+  // Both averages start from zero, and the 28-day one takes far longer to fill up, so the first
+  // weeks used to read as a huge jump in training (3.6 on day one). Dividing by the weight filled
+  // so far makes each a true average of the days logged. By about day 60 it changes nothing.
+  const filled = (w) => n ? 1 - (1 - w) ** n : 1;
   dates.forEach(d => {
     if (prev && restRanges.length) for (let x = shiftDay(prev, 1); x < d; x = shiftDay(x, 1)) if (resting(x)) add(0);
     const known = loadKnown(data[d]) || resting(d);
     if (known) add(loadOf(data[d]));
-    out[d] = { acute: Math.round(a * 10) / 10, chronic: Math.round(c * 10) / 10, ratio: c > 0 ? Math.round(a / c * 100) / 100 : 0, ...(known ? {} : { held: true }) };
+    const wk = a / filled(A), mo = c / filled(C);
+    out[d] = { acute: Math.round(wk * 10) / 10, chronic: Math.round(mo * 10) / 10, ratio: mo > 0 ? Math.round(wk / mo * 100) / 100 : 0, n, ...(known ? {} : { held: true }) };
     prev = d;
   });
   return out;
@@ -43,8 +48,12 @@ export function ewmaLoad(data, dates, loadOf = dayLoad, restRanges = []) {
 export function loadOn(ewma, date) {
   if (ewma[date]) return ewma[date];
   const last = Object.keys(ewma).filter(d => d < date).sort().pop();
-  return last ? { ...ewma[last], held: true } : { acute: 0, chronic: 0, ratio: 0 };
+  return last ? { ...ewma[last], held: true } : { acute: 0, chronic: 0, ratio: 0, n: 0 };
 }
+// How far to trust the ratio, by days with a workout or rest logged:
+// "building" (under 8, not shown), "early" (8 to 27, shown with a caveat), "ready" (28 or more).
+export const ratioStage = (load) => !load || !(load.n >= 8) ? "building" : load.n < 28 ? "early" : "ready";
+export const ratioOf = (load) => ratioStage(load) === "building" ? "—" : fmtRatio(load.ratio);
 export const withLoad = (day) => ({ ...day, sessionLoad: dayLoad(day) });
 
 const WELLNESS_KEYS = ["sleepQuality", "sleepDuration", "soreness", "fingerSoreness", "stress", "motivation"];

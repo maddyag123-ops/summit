@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dayLoad, ewmaLoad, loadOn, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, fmtRatio, vsUsual, usualText, activeInjuries, withInjuries, ridgeBests, anonymiser, boardStats, rankBoard, BOARDS } from "./stats.js";
+import { shiftDay, dayLoad, ewmaLoad, loadOn, ratioStage, ratioOf, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, fmtRatio, vsUsual, usualText, activeInjuries, withInjuries, ridgeBests, anonymiser, boardStats, rankBoard, BOARDS } from "./stats.js";
 
 const boulder = (min, rpe) => ({ sessionType: "Bouldering — Power", sessionDuration: String(min), sessionRPE: String(rpe) });
 const rest = { sessionType: "Rest" };
@@ -108,4 +108,16 @@ test("a break confirmed as rest still brings load down", () => {
   const data = { "2026-12-01": { sessions: [boulder(60, 5)] }, "2026-12-10": { sessions: [rest] } };
   const dates = Object.keys(data), end = (r) => ewmaLoad(data, dates, dayLoad, r)["2026-12-10"].acute;
   assert.ok(end([{ start: "2026-12-01", end: "2026-12-10" }]) < end([]) / 5);
+});
+
+test("new users: steady training reads 1.00 from the start, shown from day 8", () => {
+  const data = {}; for (let i = 0; i < 40; i++) data[shiftDay("2026-10-01", i)] = { sessions: [boulder(60, 5)] };
+  const days = Object.values(ewmaLoad(data, Object.keys(data)));
+  days.forEach((d, i) => { assert.equal(d.ratio, 1); assert.equal(d.acute, 300); assert.equal(d.n, i + 1); });
+  assert.deepEqual([7, 8, 27, 28].map(n => ratioStage(days[n - 1])), ["building", "early", "early", "ready"]);
+  assert.equal(ratioOf(days[6]), "—"); assert.equal(ratioOf(days[7]), "1.00"); assert.equal(ratioStage(undefined), "building");
+});
+test("check-ins alone don't count toward the 8 or 28 days", () => {
+  const data = { "2026-10-01": { sessions: [boulder(60, 5)] }, "2026-10-02": { sleepQuality: "8" }, "2026-10-03": { sessions: [rest] } };
+  assert.equal(ewmaLoad(data, Object.keys(data))["2026-10-03"].n, 2);
 });

@@ -6,8 +6,8 @@ import { exportAllAthletes } from './exportData';
 import { TindeqCapture } from './tindeq';
 import { GamesView } from './GamesView';
 import { HomeView } from './HomeView';
-import { RatioInfo } from './RatioInfo';
-import { dayLoad, ewmaLoad, loadOn, withLoad, shiftDay, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, fmtRatio, usualText, activeInjuries, withInjuries, boardStats } from './stats';
+import { RatioInfo, RatioNote } from './RatioInfo';
+import { dayLoad, ewmaLoad, loadOn, withLoad, shiftDay, loggingStreak, datesInRange, timeSeries, uniqueClimbs, climbTotals, ratioStage, ratioOf, usualText, activeInjuries, withInjuries, boardStats } from './stats';
 import { PullingInjuries } from './safety';
 import { LiveSessionScreen, setLiveOwner, LiveSessionLauncher, LiveSessionsCard, SavedLiveSessions, allLiveSessions, readActiveLiveSession, clearActiveLiveSession, isIdle, finishSession, summarizeLiveSession, AUTOSAVED_KEY, IDLE_AUTOSAVE_MIN } from './LiveSession';
 
@@ -2087,7 +2087,7 @@ export default function ClimbingTracker() {
     const onTrack = projectedWeekLoad >= deloadTargetLow && projectedWeekLoad <= deloadTargetHigh;
     const overTarget = projectedWeekLoad > deloadTargetHigh;
 
-    const { chronic: chronicLoad, ratio } = loadOn(ewmaData, selectedDate);
+    const { chronic: chronicLoad, ratio, n } = loadOn(ewmaData, selectedDate);
     const deloadLabel = ratio < 0.6 ? 'Full deload'
       : ratio < 0.8 ? 'Moderate deload'
       : ratio <= 1.0 ? 'Light week'
@@ -2109,6 +2109,7 @@ export default function ClimbingTracker() {
       activeDeloadStart,
       chronicLoad,
       ratio,
+      n,
       deloadLabel,
       ratioNotReducedYet,
       last4WeeksAvg: Math.round(last4WeeksLoad),
@@ -2216,7 +2217,7 @@ export default function ClimbingTracker() {
   };
 
   const homeStats = {
-    loadLine: datesInRange(datesSorted, 30, todayStr()).map(d => ({ d, acute: ewmaData[d]?.acute || 0, chronic: ewmaData[d]?.chronic || 0, ratio: ewmaData[d]?.ratio || 0 })),
+    loadLine: datesInRange(datesSorted, 30, todayStr()).map(d => ({ d, acute: ewmaData[d]?.acute || 0, chronic: ewmaData[d]?.chronic || 0, ratio: ewmaData[d]?.ratio || 0, n: ewmaData[d]?.n || 0 })),
     totals: climbTotals(climbData), streak: loggingStreak(dailyData, todayStr()),
     trained7: Array.from({ length: 7 }, (_, n) => shiftDay(todayStr(), -n)).filter(d => dayLoad(dailyData[d]) > 0).length,
     records: personalRecordsOf(climbData, dailyData, assessData),
@@ -2585,11 +2586,12 @@ function nudgeVariants({ profile, assessData, settings }) {
 }
 
 function getNudge({ readiness, todayEWMA, day, dailyData, datesSorted, selectedDate, settings, profile, assessData }) {
+  const hasRatio = ratioStage(todayEWMA) !== "building";
   const now = new Date();
   const nudgeState = profile?.nudgeState || {};
   const variants = nudgeVariants({ profile, assessData, settings });
   const triggers = [
-    { key: 'rest-high-load',           active: todayEWMA.ratio > 1.3 && readiness.wellnessColor === "red" },
+    { key: 'rest-high-load',           active: hasRatio && todayEWMA.ratio > 1.3 && readiness.wellnessColor === "red" },
     { key: 'hydration-hot-conditions', active: day.conditions === 'Hot' },
     { key: 'hydration-force-drop',     active: (() => {
         const mt = day.markerType || settings.instrument;
@@ -2597,9 +2599,9 @@ function getNudge({ readiness, todayEWMA, day, dailyData, datesSorted, selectedD
         return recent.length >= 3 && recent[recent.length - 1] < recent[0] * 0.92;
       })() },
     { key: 'nutrition-rest-day',    active: day.sessions?.length > 0 && day.sessions.every(s => s.sessionType === "Rest") },
-    { key: 'rest-deload',           active: todayEWMA.chronic > 0 && todayEWMA.ratio < 0.7 },
+    { key: 'rest-deload',           active: hasRatio && todayEWMA.chronic > 0 && todayEWMA.ratio < 0.7 },
     { key: 'rest-low-sleep',        active: Number(day.sleepDuration) > 0 && Number(day.sleepDuration) < 6 },
-    { key: 'hydration-load-spike',  active: todayEWMA.ratio > 1.1 && todayEWMA.acute > todayEWMA.chronic },
+    { key: 'hydration-load-spike',  active: hasRatio && todayEWMA.ratio > 1.1 && todayEWMA.acute > todayEWMA.chronic },
   ];
   for (const { key, active } of triggers) {
     if (!active) continue;
@@ -2823,7 +2825,7 @@ function TodayView({ part, onDone, onCheckin, selectedDate, setSelectedDate, shi
                   deloadStatus.ratio <= 1.0 ? 'text-amber-400' :
                   'text-red-400'
                 }`}>
-                  {fmtRatio(deloadStatus.ratio)}
+                  {ratioOf(deloadStatus)}
                   {deloadStatus.deloadLabel && (
                     <span className="text-slate-500 font-normal ml-1.5">({deloadStatus.deloadLabel})</span>
                   )}
@@ -2900,11 +2902,12 @@ function TodayView({ part, onDone, onCheckin, selectedDate, setSelectedDate, shi
         )}
         {todayEWMA.chronic > 0 && <div className="mt-3 pt-3 border-t border-slate-700/30">
           <div className="grid grid-cols-3 gap-2 text-center">
-            {[["Last 7 days", Math.round(todayEWMA.acute), "text-sky-400"], ["28-day avg", Math.round(todayEWMA.chronic), "text-slate-300"], ["Ratio", fmtRatio(todayEWMA.ratio), "text-slate-200"]].map(([l, v, c]) => (
+            {[["Last 7 days", Math.round(todayEWMA.acute), "text-sky-400"], [todayEWMA.n < 28 ? "Avg so far" : "28-day avg", Math.round(todayEWMA.chronic), "text-slate-300"], ["Ratio", ratioOf(todayEWMA), "text-slate-200"]].map(([l, v, c]) => (
               <div key={l}><div className="text-[12px] text-slate-500">{l}{l === "Ratio" && <> <RatioInfo load={todayEWMA} /></>}</div><div className={`font-mono font-bold text-sm ${c}`}>{v}</div></div>
             ))}
           </div>
           <div className="text-[12px] text-slate-600 mt-1.5 text-center">Load per day (minutes × effort)</div>
+          <RatioNote load={todayEWMA} className="text-center mt-1" />
           {todayEWMA.held && <div className="text-[12px] text-slate-400 mt-1 text-center">Carried over from your last logged day. Updates when you log a workout or tap Rest Day.</div>}
         </div>}
       </Card>}
@@ -4254,7 +4257,7 @@ function DashboardView({ dailyData, ewmaData, fingerEWMAData, weekOnOffSplit, da
     d,
     acute: ewmaData[d]?.acute || 0,
     chronic: ewmaData[d]?.chronic || 0,
-    ratio: ewmaData[d]?.ratio || 0,
+    ratio: ratioStage(ewmaData[d]) === "building" ? undefined : ewmaData[d].ratio,
     fingerAcute: fingerEWMAData[d]?.acute || 0,
     fingerChronic: fingerEWMAData[d]?.chronic || 0,
   }))), [rangeDates, ewmaData, fingerEWMAData]);
@@ -4545,7 +4548,7 @@ function CoachView({ coachUsers, currentUser, loadUserData, coachViewUser, setCo
 
       <div className="grid grid-cols-3 gap-2">
         <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Wellness</div><div className="text-lg font-bold text-emerald-400 font-mono">{lastWellness.length === 6 ? wellnessTotal : "—"}<span className="text-xs text-slate-600">/60</span></div></Card>
-        <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Load ratio</div><div className="text-lg font-bold font-mono text-slate-200">{fmtRatio(lastEWMA?.ratio)}</div></Card>
+        <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Load ratio</div><div className="text-lg font-bold font-mono text-slate-200">{ratioOf(lastEWMA)}</div></Card>
         <Card className="text-center py-3 px-1"><div className="text-[12px] text-slate-500 uppercase">Last Active</div><div className="text-sm font-bold text-slate-300">{lastDate ? fmtShort(lastDate) : "—"}</div></Card>
       </div>
 
@@ -4612,7 +4615,7 @@ function CoachUserCard({ userId, username, isSelf, onDrillDown }) {
       const ewma = computeEWMA(data.daily || {}, dates);
       const lastEWMA = lastDate ? ewma[lastDate] : null;
       const totalClimbs = climbTotals(data.climbs).climbs;
-      setSummary({ dates: dates.length, lastDate, ratio: lastEWMA?.ratio, totalClimbs });
+      setSummary({ dates: dates.length, lastDate, load: lastEWMA, totalClimbs });
     });
   }, [userId]);
 
@@ -4626,7 +4629,7 @@ function CoachUserCard({ userId, username, isSelf, onDrillDown }) {
             <div className="flex gap-3 text-[12px] text-slate-500 mt-0.5">
               <span>{summary.dates} days</span>
               <span>{summary.totalClimbs} climbs</span>
-              {summary.ratio && <span>Load ratio {fmtRatio(summary.ratio)}</span>}
+              {ratioStage(summary.load) !== "building" && <span>Load ratio {ratioOf(summary.load)}</span>}
               {summary.lastDate && <span>Last: {fmtShort(summary.lastDate)}</span>}
             </div>
           ) : <div className="text-[12px] text-slate-600 mt-0.5">Loading...</div>}
